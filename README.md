@@ -1,29 +1,38 @@
 # Pitch Mirror
 
-When you sing, it's hard to hear whether you're on the note. Pitch Mirror shows you, and
-shows you which way to go until you are.
+When you sing, it's hard to hear whether you're on the note. Pitch Mirror listens and shows
+you: how far off you are, which way to go, and when you've got it.
 
 **Live:** https://asadzaidiprojects.github.io/singapp/
 
-It does one thing: help you find a note with your voice. Sing any note, even the wrong one. A
-dot shows where your voice is against a green band for the target: above it is too high,
-below it too low, and an arrow points the way. Slide until the dot turns green, hold it for a
-second, and it's found. Then **Next note** (or **N**).
+Pick a target note and start singing anywhere, even on the wrong note. Slide your voice up or
+down until everything turns green, then hold it for a second to lock it in. Your voice never
+leaves your device: the page analyses the microphone itself and makes no network requests.
 
-There is nothing to read while singing: no numbers, just "Go up ↑", "Up a little ↑",
-"Hold it…" and "Got it ✓". The target is never played to you: you find it by sight alone.
-The one setting is **Voice** (Low E2–C4, Medium C3–G4, High G3–D5), which picks notes in a
-range you can sing.
+| Do this                | It does                                                                 |
+| ---------------------- | ----------------------------------------------------------------------- |
+| **Start singing**      | Asks for the microphone and starts listening                            |
+| Target list            | Picks the note to find, or **Free** to measure against the nearest note |
+| **🎲 New note**        | A random target in your voice's range                                   |
+| **▶ Hear it**          | Plays the target, if you want to hear it first                          |
+| Voice                  | Low (E2–C4), Medium (C3–G4) or High (G3–D5), for random notes           |
+| Tolerance              | How close counts as in tune: ±5¢ to ±50¢ (100¢ is a semitone)           |
+| Click a piano-roll row | Makes that note the target; click it again for Free                     |
 
-Your voice never leaves your device: the page analyses the microphone itself and makes no
-network requests.
+On a computer: **N** picks a new note and **space** plays the target.
 
-- **The view** keeps the target fixed in the middle. Its scale is compressed, so it shows 7
-  semitones off and 10¢ off alike (100¢ is a semitone): a semitone takes about 40% of each
-  half, and an octave reaches the edge.
-- **Colour** is green within 15¢, then yellow, amber and red by three semitones off.
-- **Holding** fills the band from the left. Time off the note drains it twice as fast, so
-  sliding through the note doesn't count.
+**What you see while you adjust:**
+
+- **The gauge**, beside the piano roll: the target in the middle, your voice as a ball, and an
+  arrow pointing the way to go. Its scale is compressed, so it reads both 7 semitones off and
+  10¢ off.
+- **The piano roll:** your pitch over the last 8 seconds as a line across the notes, with a
+  dashed arrow from your voice to the target, labelled with the distance.
+- **Colour:** green inside the tolerance, then yellow, amber and red by three semitones off.
+- **Advice:** "3.0 semitones low — go up ↑", and whether your last third of a second was
+  "Getting closer" or "Moving away".
+- **Locking in:** a second in tune fills the bar under the advice. Out of tune drains it twice
+  as fast, so sliding through the note doesn't count. Then "Nailed it! ✓ Found it in 4.2 s".
 
 ## How it works
 
@@ -40,13 +49,13 @@ network requests.
 
 ```
 src/
-  main.ts      UI: microphone, controls, the advice, each frame
-  draw.ts      The view, on canvas
+  main.ts      UI: microphone, controls, keyboard, the readout, each frame
+  draw.ts      The piano roll and the gauge, on canvas
   pitch.ts     YIN pitch detection, loudness, smoothing
-  tuning.ts    Pure rules: distance, colour, advice, the view's scale, holding a note
-  music.ts     Note names and frequencies
+  tuning.ts    Pure rules: distance, colour, advice, the gauge's scale, locking in
+  music.ts     Notes, names and frequencies
 tests/
-  unit/        Vitest: pitch detection on synthetic voices, the rules, notes
+  unit/        Vitest: pitch detection on synthetic voices, tuning rules
   e2e/         Playwright: the built app, singing into a fake microphone
 ```
 

@@ -1,15 +1,12 @@
 // How close a sung pitch is to its target, and what to tell the singer.
 // Distances are in cents: 100 cents is one semitone. Negative is flat (too low).
 
-import { clamp } from './music';
+import { clamp, noteName } from './music';
 
-/** How close counts as on the note: about a sixth of a semitone either way. */
-export const TOLERANCE = 15;
-
-/** How long to stay on the note to lock it in. */
+/** How long to stay in tune to lock a note in. */
 export const HOLD_MS = 1000;
 
-/** Notes a target is picked from, for each kind of voice. */
+/** Notes a random target is picked from, for each kind of voice. */
 export const VOICE_RANGES = {
   low: [40, 60], // E2 to C4
   mid: [48, 67], // C3 to G4
@@ -18,64 +15,93 @@ export const VOICE_RANGES = {
 export type Voice = keyof typeof VOICE_RANGES;
 export const isVoice = (value: string): value is Voice => Object.hasOwn(VOICE_RANGES, value);
 
-export const centsOff = (note: number, target: number): number => (note - target) * 100;
-
-export const isOnNote = (cents: number): boolean => Math.abs(cents) <= TOLERANCE;
-
-/**
- * Hue for a distance: green on the note, then from yellow just off it to red at
- * three semitones, evenly on a log scale so each halving of the distance moves the
- * colour the same amount.
- */
-export function hueFor(cents: number): number {
-  const a = Math.abs(cents);
-  if (a <= TOLERANCE) return 145;
-  return Math.round(70 * (1 - clamp(Math.log(a / TOLERANCE) / Math.log(300 / TOLERANCE), 0, 1)));
+/** Distance from the target, or from the nearest note when there is no target. */
+export function centsOff(note: number, target: number | null): number {
+  return (note - (target ?? Math.round(note))) * 100;
 }
 
-export function colorFor(cents: number, alpha = 1): string {
-  const hue = hueFor(cents);
+export const isInTune = (cents: number, tolerance: number): boolean => Math.abs(cents) <= tolerance;
+
+/**
+ * Hue for a distance: green inside the tolerance, then from yellow just outside it
+ * to red at three semitones, evenly on a log scale so each halving of the distance
+ * moves the colour the same amount.
+ */
+export function hueFor(cents: number, tolerance: number): number {
+  const a = Math.abs(cents);
+  if (a <= tolerance) return 145;
+  const far = Math.max(300, tolerance * 2);
+  return Math.round(70 * (1 - clamp(Math.log(a / tolerance) / Math.log(far / tolerance), 0, 1)));
+}
+
+export function colorFor(cents: number, tolerance: number, alpha = 1): string {
+  const hue = hueFor(cents, tolerance);
   return hue === 145 ? `hsla(145, 68%, 55%, ${String(alpha)})` : `hsla(${String(hue)}, 90%, 60%, ${String(alpha)})`;
 }
 
-/** What to do now, in a couple of words: no numbers to read while singing. */
-export function advice(cents: number): string {
-  if (isOnNote(cents)) return 'Hold it…';
-  const near = Math.abs(cents) < 100;
-  if (cents < 0) return near ? 'Up a little ↑' : 'Go up ↑';
-  return near ? 'Down a little ↓' : 'Go down ↓';
+/** "45¢" under a semitone, "2.3 semitones" from there on. */
+export function describeDistance(cents: number): string {
+  const a = Math.abs(cents);
+  return a >= 99.5 ? `${(a / 100).toFixed(1)} semitones` : `${String(Math.round(a))}¢`;
+}
+
+/** The main line of advice for where the voice is now. */
+export function advice(cents: number, tolerance: number, target: number | null): string {
+  if (isInTune(cents, tolerance)) return target === null ? 'In tune ✓' : 'That’s it — hold it…';
+  return `${describeDistance(cents)} ${cents < 0 ? 'low — go up ↑' : 'high — go down ↓'}`;
+}
+
+export const waiting = (target: number | null): string =>
+  target === null ? 'Sing a note…' : `Sing toward ${noteName(target)}`;
+
+/**
+ * Whether the voice moved toward the target over a short stretch.
+ * A change under `deadband` cents is ordinary wobble and counts as steady.
+ */
+export function trend(before: number, now: number, deadband = 8): 'closer' | 'away' | 'steady' {
+  const change = Math.abs(now) - Math.abs(before);
+  return change < -deadband ? 'closer' : change > deadband ? 'away' : 'steady';
 }
 
 /**
- * Where a distance sits in the view, from -1 (bottom, too low) to 1 (top, too high).
- * The scale is compressed so it reads 7 semitones off and 10 cents off alike: a
- * semitone takes up about 40% of each half, and 12 semitones reach the edge.
+ * Where a distance sits on the gauge, from -1 (bottom, flat) to 1 (top, sharp).
+ * With a target the scale is compressed, so it reads 7 semitones off and 10 cents
+ * off alike: a semitone takes up about 40% of each half. With no target it is ±50¢.
  */
-export function offsetFor(cents: number): number {
+export function gaugeOffset(cents: number, hasTarget: boolean): number {
+  const s = Math.sign(cents);
+  const a = Math.abs(cents);
+  if (!hasTarget) return s * Math.min(a / 50, 1);
   const K = 3;
   const MAX = 12;
-  return (Math.sign(cents) * Math.log1p(K * Math.min(Math.abs(cents) / 100, MAX))) / Math.log1p(K * MAX);
+  return (s * Math.log1p(K * Math.min(a / 100, MAX))) / Math.log1p(K * MAX);
 }
 
 /**
- * One go at finding the target. Time on the note fills it up; time off it drains
- * it twice as fast, and silence drains it at the same rate. When it has been on
- * the note for HOLD_MS in all, it locks.
+ * One go at finding the target. Time in tune fills it up; time out of tune
+ * drains it twice as fast, and silence drains it at the same rate. When it has
+ * been in tune for HOLD_MS in all, it locks.
  */
 export class Attempt {
   private held = 0;
+  private started: number | null = null;
   locked = false;
+  /** How long it took from the first sound to locking, in ms. */
+  took = 0;
 
-  /** Advances by `dt` ms of singing `cents` off (null for silence). True on the frame it locks. */
-  update(dt: number, cents: number | null): boolean {
+  /** Advances to `now`, by `dt` ms of singing `cents` off (null for silence). True on the frame it locks. */
+  update(now: number, dt: number, cents: number | null, tolerance: number): boolean {
     if (this.locked) return false;
-    if (cents === null || !isOnNote(cents)) {
+    if (cents !== null) this.started ??= now;
+    if (cents === null || !isInTune(cents, tolerance)) {
       this.held = Math.max(0, this.held - (cents === null ? dt : 2 * dt));
       return false;
     }
     this.held += dt;
-    this.locked = this.held >= HOLD_MS;
-    return this.locked;
+    if (this.held < HOLD_MS) return false;
+    this.locked = true;
+    this.took = now - (this.started ?? now);
+    return true;
   }
 
   /** From 0 to 1, how far toward locking. */
@@ -91,4 +117,11 @@ export function randomNote(voice: Voice, current: number | null, random: () => n
   // Pick from the range with the current note taken out, then step over its gap.
   const note = lo + Math.floor(random() * (hi - lo + (skip === null ? 1 : 0)));
   return skip !== null && note >= skip ? note + 1 : note;
+}
+
+/** Share of the sung readings that were in tune, or null if too few to say. */
+export function inTuneShare(cents: readonly (number | null)[], tolerance: number, minimum = 10): number | null {
+  const sung = cents.filter((c) => c !== null);
+  if (sung.length < minimum) return null;
+  return sung.filter((c) => isInTune(c, tolerance)).length / sung.length;
 }

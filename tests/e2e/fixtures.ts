@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from '@playwright/test';
-import { midiToFreq, noteName } from '../../src/music';
+import { midiToFreq } from '../../src/music';
 
 export { expect };
 
@@ -86,37 +86,50 @@ export async function denyMicrophone(page: Page): Promise<void> {
   await page.addInitScript(deniedMicrophone);
 }
 
-/** The MIDI note number for a name the app shows, like "F♯3". */
-function noteNumber(name: string): number {
-  const note = Array.from({ length: 128 }, (_, n) => n).find((n) => noteName(n) === name);
-  if (note === undefined) throw new Error(`Not a note name: ${name}`);
-  return note;
-}
-
 /** Drives the app the way a person would. */
 export class AppPage {
   readonly start;
   readonly intro;
   readonly error;
-  readonly voice;
-  readonly found;
-  readonly note;
-  readonly advice;
+  readonly target;
   readonly next;
+  readonly play;
+  readonly voice;
+  readonly tolerance;
+  readonly toleranceLabel;
+  readonly noteLabel;
+  readonly note;
+  readonly youNote;
+  readonly advice;
+  readonly trend;
+  readonly hold;
+  readonly score;
+  readonly scoreLabel;
   readonly announce;
-  readonly panel;
+  readonly roll;
+  readonly rollPanel;
 
   constructor(readonly page: Page) {
     this.start = page.getByRole('button', { name: 'Start singing' });
     this.intro = page.locator('#intro');
     this.error = page.locator('#error');
-    this.voice = page.getByRole('combobox', { name: /^Voice/ });
-    this.found = page.locator('#found');
+    this.target = page.locator('#target');
+    this.next = page.locator('#next');
+    this.play = page.locator('#play');
+    this.voice = page.locator('#voice');
+    this.tolerance = page.locator('#tolerance');
+    this.toleranceLabel = page.locator('#tolerance-label');
+    this.noteLabel = page.locator('#note-label');
     this.note = page.locator('#note');
+    this.youNote = page.locator('#you-note');
     this.advice = page.locator('#advice');
-    this.next = page.getByRole('button', { name: /^Next note/ });
+    this.trend = page.locator('#trend');
+    this.hold = page.getByRole('progressbar', { name: 'Held in tune' });
+    this.score = page.locator('#score');
+    this.scoreLabel = page.locator('#score-label');
     this.announce = page.locator('#announce');
-    this.panel = page.locator('#panel');
+    this.roll = page.locator('#roll');
+    this.rollPanel = page.locator('#roll-panel');
   }
 
   async begin(): Promise<void> {
@@ -124,20 +137,20 @@ export class AppPage {
     await expect(this.intro).toBeHidden();
   }
 
-  /** The note to find, as a MIDI note number. */
-  async target(): Promise<number> {
-    return noteNumber((await this.note.textContent()) ?? '');
-  }
-
-  /** Sings `semitones` away from the target (fractions for between notes), gliding there over `seconds`. */
-  async sing(semitones: number | null, seconds = 0): Promise<void> {
-    const freq = semitones === null ? null : midiToFreq((await this.target()) + semitones);
+  /** Sings a MIDI note (fractions for between notes), gliding there over `seconds`. */
+  async sing(note: number | null, seconds = 0): Promise<void> {
+    const freq = note === null ? null : midiToFreq(note);
     await this.page.evaluate(
       ([f, s]) => {
         window.sing(f, s);
       },
       [freq, seconds] as const,
     );
+  }
+
+  async targetNote(): Promise<number | null> {
+    const value = await this.target.inputValue();
+    return value === '' ? null : Number(value);
   }
 
   /** Presses a key with focus on the page itself, not a control. */

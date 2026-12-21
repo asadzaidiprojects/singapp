@@ -1,10 +1,23 @@
-// Pitch Mirror: find a note with your voice, by seeing which way to go until you're on it.
+// Pitch Mirror: sing, and see whether you're on the note and which way to go if you're not.
 
 import './style.css';
-import { drawView, type Sample } from './draw';
-import { freqToMidi, noteName } from './music';
+import { drawGauge, drawRoll, noteAtY, type Sample, type Scene } from './draw';
+import { HIGHEST_NOTE, LOWEST_NOTE, clamp, freqToMidi, midiToFreq, noteName } from './music';
 import { PitchSmoother, detectPitch, loudness } from './pitch';
-import { Attempt, advice, centsOff, colorFor, isVoice, randomNote } from './tuning';
+import {
+  Attempt,
+  advice,
+  centsOff,
+  colorFor,
+  describeDistance,
+  inTuneShare,
+  isInTune,
+  isVoice,
+  randomNote,
+  trend,
+  waiting,
+  type Voice,
+} from './tuning';
 
 function byId<T extends HTMLElement>(id: string, type: new () => T): T {
   const el = document.getElementById(id);
@@ -13,29 +26,47 @@ function byId<T extends HTMLElement>(id: string, type: new () => T): T {
 }
 
 const ui = {
-  voice: byId('voice', HTMLSelectElement),
-  found: byId('found', HTMLSpanElement),
-  note: byId('note', HTMLParagraphElement),
-  advice: byId('advice', HTMLParagraphElement),
+  target: byId('target', HTMLSelectElement),
   next: byId('next', HTMLButtonElement),
+  play: byId('play', HTMLButtonElement),
+  voice: byId('voice', HTMLSelectElement),
+  tolerance: byId('tolerance', HTMLInputElement),
+  toleranceLabel: byId('tolerance-label', HTMLOutputElement),
+  noteLabel: byId('note-label', HTMLParagraphElement),
+  note: byId('note', HTMLParagraphElement),
+  youNote: byId('you-note', HTMLElement),
+  youDetail: byId('you-detail', HTMLSpanElement),
+  advice: byId('advice', HTMLParagraphElement),
+  trend: byId('trend', HTMLParagraphElement),
+  hold: byId('hold', HTMLDivElement),
+  holdBar: byId('hold-bar', HTMLDivElement),
+  score: byId('score', HTMLParagraphElement),
+  scoreLabel: byId('score-label', HTMLParagraphElement),
   announce: byId('announce', HTMLParagraphElement),
-  panel: byId('panel', HTMLElement),
-  view: byId('view', HTMLCanvasElement),
+  roll: byId('roll', HTMLCanvasElement),
+  gauge: byId('gauge', HTMLCanvasElement),
+  rollPanel: byId('roll-panel', HTMLDivElement),
+  gaugePanel: byId('gauge-panel', HTMLDivElement),
   intro: byId('intro', HTMLDivElement),
   start: byId('start', HTMLButtonElement),
   error: byId('error', HTMLParagraphElement),
 };
 
-/** How much of the past the trail shows. */
-const WINDOW_MS = 4000;
+/** How much of the past the roll shows, and the in-tune share covers. */
+const WINDOW_MS = 8000;
+/** How far back to look to say whether you're getting closer. */
+const TREND_MS = 300;
 /** Quieter than this (RMS) is treated as silence. */
 const SILENCE = 0.01;
 /** The longest a frame can count for, so a tab that stalled in the background doesn't count as a long hold. */
 const MAX_FRAME_MS = 100;
 
-let target = 57; // A3: in reach of most voices
+let target: number | null = 57; // A3: in reach of most voices
+let voice: Voice = 'mid';
+let tolerance = Number(ui.tolerance.value);
 let attempt = new Attempt();
-let found = 0;
+let hits = 0;
+let center = target;
 const history: Sample[] = [];
 const smoother = new PitchSmoother();
 
@@ -47,36 +78,78 @@ function setText(el: HTMLElement, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
 
-function draw(now: number): void {
-  drawView(ui.view, { now, history, windowMs: WINDOW_MS, target, progress: attempt.progress, locked: attempt.locked });
+// ---------- Controls ----------
+
+for (let note = LOWEST_NOTE; note <= HIGHEST_NOTE; note++) {
+  ui.target.add(new Option(noteName(note) + (note === 60 ? ' (middle C)' : ''), String(note)));
 }
 
-function setTarget(note: number): void {
+function setTarget(note: number | null): void {
   target = note;
   attempt = new Attempt();
-  history.length = 0; // each note starts with a clean trail
-  ui.panel.classList.remove('locked');
-  ui.next.classList.remove('ready');
-  setText(ui.note, noteName(note));
-  setText(ui.advice, 'Sing any note');
-  ui.advice.style.color = '';
-  setText(ui.announce, `Find ${noteName(note)}`);
-  draw(performance.now());
+  ui.target.value = note === null ? '' : String(note);
+  ui.play.disabled = note === null || !audio;
+  ui.rollPanel.classList.remove('win');
+  ui.gaugePanel.classList.remove('win');
+  setText(ui.noteLabel, note === null ? 'Nearest note' : 'Target');
+  setText(ui.scoreLabel, note === null ? 'in tune (last 8 s)' : 'notes hit');
+  setText(ui.note, note === null ? '–' : noteName(note));
+  ui.note.style.color = '';
+  setText(ui.announce, note === null ? 'Free singing: measured against the nearest note' : `Target ${noteName(note)}`);
 }
 
-function nextNote(): void {
-  const voice = ui.voice.value;
-  setTarget(randomNote(isVoice(voice) ? voice : 'mid', target));
+function newNote(): void {
+  setTarget(randomNote(voice, target));
 }
 
-ui.next.addEventListener('click', nextNote);
-ui.voice.addEventListener('change', nextNote);
-document.addEventListener('keydown', (e) => {
-  const plainN = (e.key === 'n' || e.key === 'N') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey;
-  if (plainN && !(e.target instanceof HTMLSelectElement)) nextNote();
+ui.target.addEventListener('change', () => {
+  setTarget(ui.target.value === '' ? null : Number(ui.target.value));
 });
-window.addEventListener('resize', () => {
-  draw(performance.now());
+ui.next.addEventListener('click', newNote);
+ui.voice.addEventListener('change', () => {
+  if (isVoice(ui.voice.value)) voice = ui.voice.value;
+  newNote();
+});
+ui.tolerance.addEventListener('input', () => {
+  tolerance = Number(ui.tolerance.value);
+  ui.toleranceLabel.value = `±${String(tolerance)}¢`;
+});
+
+// Clicking a row of the roll makes it the target; clicking the target again clears it.
+ui.roll.addEventListener('click', (e) => {
+  const note = noteAtY(e.clientY - ui.roll.getBoundingClientRect().top, ui.roll.clientHeight, center);
+  setTarget(note === target ? null : clamp(note, LOWEST_NOTE, HIGHEST_NOTE));
+});
+
+/** Plays the target for a second and a half, so you can hear it if you want to. */
+function playTarget(): void {
+  if (target === null || !audio) return;
+  const { ctx } = audio;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.value = midiToFreq(target);
+  const t = ctx.currentTime;
+  gain.gain.setValueAtTime(0, t);
+  gain.gain.linearRampToValueAtTime(0.25, t + 0.03);
+  gain.gain.setValueAtTime(0.25, t + 1);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 1.55);
+}
+ui.play.addEventListener('click', playTarget);
+
+document.addEventListener('keydown', (e) => {
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+  if (e.target instanceof HTMLButtonElement && e.key === ' ') return; // the button handles its own
+  if (e.key === ' ') {
+    e.preventDefault();
+    playTarget();
+  } else if (e.key === 'n' || e.key === 'N') {
+    newNote();
+  }
 });
 
 ui.start.addEventListener('click', () => {
@@ -99,6 +172,7 @@ async function start(): Promise<void> {
     ctx.createMediaStreamSource(stream).connect(analyser);
     audio = { ctx, analyser, buf: new Float32Array(analyser.fftSize) };
     ui.intro.hidden = true;
+    ui.play.disabled = target === null;
     requestAnimationFrame(frame);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
@@ -106,6 +180,8 @@ async function start(): Promise<void> {
     ui.start.disabled = false;
   }
 }
+
+// ---------- Each frame ----------
 
 function frame(now: number): void {
   if (!audio) return;
@@ -115,31 +191,113 @@ function frame(now: number): void {
   audio.analyser.getFloatTimeDomainData(audio.buf);
   const hz = loudness(audio.buf) > SILENCE ? detectPitch(audio.buf, audio.ctx.sampleRate) : null;
   const note = smoother.push(hz === null ? null : freqToMidi(hz));
+
   history.push({ t: now, note });
   while (history.length && now - (history[0]?.t ?? now) > WINDOW_MS) history.shift();
 
   const cents = note === null ? null : centsOff(note, target);
-  if (attempt.update(dt, cents)) {
-    found++;
-    setText(ui.found, String(found));
-    ui.panel.classList.add('locked');
-    ui.next.classList.add('ready');
-    setText(ui.announce, `Got it: ${noteName(target)}`);
+  if (target !== null && attempt.update(now, dt, cents, tolerance)) {
+    hits++;
+    ui.rollPanel.classList.add('win');
+    ui.gaugePanel.classList.add('win');
+    setText(ui.announce, `Nailed it: ${noteName(target)} in ${(attempt.took / 1000).toFixed(1)} seconds`);
   }
 
-  if (attempt.locked) {
-    setText(ui.advice, 'Got it ✓');
-    ui.advice.style.color = 'var(--good)';
-  } else if (cents === null) {
-    setText(ui.advice, 'Sing any note');
-    ui.advice.style.color = '';
-  } else {
-    setText(ui.advice, advice(cents));
-    ui.advice.style.color = colorFor(cents);
-  }
+  // Keep both your voice and the target on screen, moving smoothly.
+  const want = note === null ? (target ?? center) : target === null ? note : (note + target) / 2;
+  center += (want - center) * 0.04;
 
-  draw(now);
+  const scene: Scene = {
+    now,
+    history,
+    windowMs: WINDOW_MS,
+    center,
+    target,
+    tolerance,
+    progress: attempt.progress,
+    locked: attempt.locked,
+  };
+  drawRoll(ui.roll, scene);
+  drawGauge(ui.gauge, scene);
+  showReadout(now, note, cents);
   requestAnimationFrame(frame);
 }
 
+function showReadout(now: number, note: number | null, cents: number | null): void {
+  const percent = Math.round(attempt.progress * 100);
+  ui.holdBar.style.width = `${String(percent)}%`;
+  ui.hold.setAttribute('aria-valuenow', String(percent));
+
+  if (target === null) {
+    const share = inTuneShare(
+      history.filter((p) => now - p.t <= WINDOW_MS).map((p) => (p.note === null ? null : centsOff(p.note, null))),
+      tolerance,
+    );
+    setText(ui.score, share === null ? '–' : `${String(Math.round(share * 100))}%`);
+  } else {
+    setText(ui.score, String(hits));
+  }
+
+  if (note === null || cents === null) {
+    setText(ui.youNote, '—');
+    setText(ui.youDetail, '');
+    ui.youNote.style.color = '';
+    if (!attempt.locked) {
+      setText(ui.advice, waiting(target));
+      ui.advice.style.color = '';
+      showTrend('steady', '');
+    }
+    return;
+  }
+
+  const color = colorFor(cents, tolerance);
+  setText(ui.youNote, noteName(Math.round(note)));
+  ui.youNote.style.color = color;
+  setText(ui.youDetail, `· ${midiToFreq(note).toFixed(1)} Hz · ${cents >= 0 ? '+' : '−'}${describeDistance(cents)}`);
+  if (target === null) {
+    setText(ui.note, noteName(Math.round(note)));
+    ui.note.style.color = color;
+  }
+
+  if (attempt.locked && target !== null) {
+    setText(ui.advice, `Nailed it! ✓ Found it in ${(attempt.took / 1000).toFixed(1)} s`);
+    ui.advice.style.color = 'var(--good)';
+    showTrend('steady', 'Press N or 🎲 for a new note');
+    return;
+  }
+  setText(ui.advice, advice(cents, tolerance, target));
+  ui.advice.style.color = color;
+
+  let before: Sample | undefined;
+  for (let i = history.length - 1; i >= 0 && !before; i--) {
+    const p = history[i];
+    if (p && now - p.t >= TREND_MS) before = p;
+  }
+  if (target === null || isInTune(cents, tolerance) || before?.note == null) {
+    showTrend('steady', '');
+    return;
+  }
+  const way = trend(centsOff(before.note, target), cents);
+  showTrend(way, way === 'closer' ? 'Getting closer — keep going' : way === 'away' ? 'Moving away — wrong way' : '');
+}
+
+function showTrend(way: 'closer' | 'away' | 'steady', text: string): void {
+  setText(ui.trend, text);
+  ui.trend.classList.toggle('closer', way === 'closer');
+  ui.trend.classList.toggle('away', way === 'away');
+}
+
+// The empty roll and gauge behind the intro
 setTarget(target);
+const blank: Scene = {
+  now: 0,
+  history: [],
+  windowMs: WINDOW_MS,
+  center,
+  target,
+  tolerance,
+  progress: 0,
+  locked: false,
+};
+drawRoll(ui.roll, blank);
+drawGauge(ui.gauge, blank);
