@@ -31,10 +31,13 @@
           <option value="high">High</option>
         </select>
       </label>
-      <label
-        >Tolerance
-        <input id="tolerance" type="range" min="5" max="50" step="1" value="15" />
-        <output id="tolerance-label" for="tolerance">±15¢</output>
+      <label title="How close counts as in tune: Easy ±40¢, Normal ±25¢, Strict ±10¢ (100¢ is a semitone)"
+        >Accuracy
+        <select id="level">
+          <option value="easy">Easy</option>
+          <option value="normal" selected>Normal</option>
+          <option value="strict">Strict</option>
+        </select>
       </label>
     </header>
 

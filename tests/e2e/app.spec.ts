@@ -40,14 +40,51 @@ test.describe('finding the target', () => {
     await expect(app.trend).toHaveText('Moving away — wrong way');
   });
 
-  test('the tolerance decides what counts as in tune', async ({ app }) => {
+  test('the accuracy level decides what counts as in tune', async ({ app }) => {
     await app.target.selectOption('60');
     await app.begin();
-    await app.sing(60.25);
-    await expect(app.advice).toHaveText(/¢ high — go down ↓$/);
-    await app.tolerance.fill('30');
-    await expect(app.toleranceLabel).toHaveText('±30¢');
+    await app.auto.uncheck();
+    await expect(app.level).toHaveValue('normal'); // ±25¢
+    await app.sing(60.32);
+    await expect(app.advice).toHaveText(/^3\d¢ high — go down ↓$/);
+    await app.level.selectOption('easy'); // ±40¢
     await expect(app.advice).toHaveText(/^(That’s it — hold it…|Nailed it! .*)$/);
+    await app.level.selectOption('strict'); // ±10¢
+    await app.target.selectOption('62');
+    await app.sing(62.15);
+    await expect(app.advice).toHaveText(/^1\d¢ high — go down ↓$/);
+  });
+
+  test('a voice wobbling around the note counts as on it', async ({ app }) => {
+    await app.begin();
+    await app.auto.uncheck();
+    // A wide vibrato, ±60¢ at 5.5 Hz: each instant is mostly off, but you hear A3.
+    await app.sing(57, 0, 60);
+    await expect(app.advice).toHaveText(/^Nailed it!/);
+    await expect(app.youNote).toHaveText('A3');
+  });
+
+  test('hearing the target played back doesn’t count as singing it', async ({ app }) => {
+    await app.begin();
+    await app.auto.uncheck();
+    await app.play.click();
+    // What the microphone hears while the target plays: the target itself.
+    await app.sing(57);
+    await expect(app.advice).toHaveText('Listen to A3, then sing it');
+    await expect(app.youNote).toHaveText('—');
+    await app.page.waitForTimeout(1200);
+    await expect(app.hold).toHaveAttribute('aria-valuenow', '0');
+    await expect(app.score).toHaveText('0');
+    // Once it has finished (and its echo), you're heard again.
+    await expect(app.advice).toHaveText(/^Nailed it!/);
+  });
+
+  test('a wobble around the wrong note is still the wrong note', async ({ app }) => {
+    await app.begin();
+    await app.sing(55, 0, 60); // around G3, a tone low
+    await expect(app.advice).toHaveText('2.0 semitones low — go up ↑');
+    await app.page.waitForTimeout(1500);
+    await expect(app.score).toHaveText('0');
   });
 });
 
@@ -133,7 +170,8 @@ test.describe('choosing the target', () => {
     await app.sing(69.03); // A4, 3¢ sharp
     await expect(app.note).toHaveText('A4');
     await expect(app.advice).toHaveText('In tune ✓');
-    await expect(app.score).toHaveText('100%');
+    // Nearly all: the first moments of a note, before the pitch settles, count too.
+    await expect(app.score).toHaveText(/^(9\d|100)%$/);
   });
 });
 

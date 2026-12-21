@@ -14,9 +14,10 @@ leaves your device: the page analyses the microphone itself and makes no network
 | **Start singing**      | Asks for the microphone and starts listening                            |
 | Target list            | Picks the note to find, or **Free** to measure against the nearest note |
 | **🎲 New note**        | A random target in your voice's range                                   |
-| **▶ Hear it**          | Plays the target, if you want to hear it first                          |
+| **▶ Hear it**          | Plays the target; it stops listening meanwhile, so the tone can't count |
 | Voice                  | Low (E2–C4), Medium (C3–G4) or High (G3–D5), for random notes           |
-| Tolerance              | How close counts as in tune: ±5¢ to ±50¢ (100¢ is a semitone)           |
+| Auto next              | After a note is found, moves on to a new one by itself (on by default)  |
+| Accuracy               | How close counts as in tune: Easy ±40¢, Normal ±25¢, Strict ±10¢        |
 | Click a piano-roll row | Makes that note the target; click it again for Free                     |
 
 On a computer: **N** picks a new note and **space** plays the target.
@@ -26,13 +27,22 @@ On a computer: **N** picks a new note and **space** plays the target.
 - **The gauge**, beside the piano roll: the target in the middle, your voice as a ball, and an
   arrow pointing the way to go. Its scale is compressed, so it reads both 7 semitones off and
   10¢ off.
-- **The piano roll:** your pitch over the last 8 seconds as a line across the notes, with a
-  dashed arrow from your voice to the target, labelled with the distance.
-- **Colour:** green inside the tolerance, then yellow, amber and red by three semitones off.
+- **The piano roll:** your pitch over the last 8 seconds across the notes, with a dashed arrow
+  from your voice to the target, labelled with the distance. A faint line is what you sang
+  instant by instant, wobbles and vibrato included. The bold line is what a listener hears, and
+  what's judged: see below.
+- **Colour:** green within the accuracy level, then yellow, amber and red by three semitones off.
 - **Advice:** "3.0 semitones low — go up ↑", and whether your last third of a second was
   "Getting closer" or "Moving away".
 - **Locking in:** a second in tune fills the bar under the advice. Out of tune drains it twice
-  as fast, so sliding through the note doesn't count. Then "Nailed it! ✓ Found it in 4.2 s".
+  as fast, so sliding through the note doesn't count. Then "Nailed it! ✓ Found it in 4.2 s":
+  the note pops up on the roll, rings spread from your voice, and the row flashes. With
+  **Auto next** on, a new note comes up 1.5 s later; the New note button fills as it comes, and
+  pressing it skips the wait. With reduced motion, the pop, rings and bounce are left out.
+
+**How close is close enough?** People don't notice that a voice is out of tune until it's
+about 50¢ off (half a semitone); trained ears hear 10–20¢. Easy stops at ±40¢ because, with
+no target, you're measured against the nearest note, which is never more than 50¢ away.
 
 ## How it works
 
@@ -43,7 +53,16 @@ On a computer: **N** picks a new note and **space** plays the target.
   an octave when an overtone is louder than the note.
 - **Steadying the line:** a median of the last five readings removes one-off jumps, and a gap of
   up to three silent frames keeps the last pitch, so the line doesn't break at every breath.
-  Quiet frames (RMS under 0.01) count as silence.
+  A sound starts counting above an RMS of 0.01 and stops below 0.006, so a note's fading end
+  doesn't flicker on and off.
+- **What's heard, not each instant:** a held note wobbles, and vibrato swings it as much as a
+  semitone either way, 4–7 times a second. Listeners hear the centre of that. So everything
+  that judges you (colour, advice, the gauge, holding, the score) uses the average of the last
+  500 ms of unbroken singing, more than two cycles of a 5 Hz vibrato. The average is weighted
+  by a Hann window, so readings fade in and out of it rather than stepping it every frame. It
+  starts again after a silence or a jump to another note, and follows a slide 250 ms behind.
+- **Readable numbers:** colours, the gauge and the roll move every frame, but words and numbers
+  change at most five times a second, straight away when the state changes (say, into tune).
 - **The microphone** is opened without echo cancellation, noise suppression or automatic gain:
   they're made for speech, and bend or mute a held note.
 

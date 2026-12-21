@@ -3,17 +3,20 @@
 import './style.css';
 import { drawGauge, drawRoll, noteAtY, type Sample, type Scene } from './draw';
 import { HIGHEST_NOTE, LOWEST_NOTE, clamp, freqToMidi, midiToFreq, noteName } from './music';
-import { PitchSmoother, detectPitch, loudness } from './pitch';
+import { PitchSmoother, detectPitch, heardPitch, loudness } from './pitch';
 import {
   ADVANCE_MS,
   Attempt,
+  LEVELS,
   advice,
   centsOff,
   colorFor,
   describeDistance,
   inTuneShare,
   isInTune,
+  isLevel,
   isVoice,
+  listening,
   randomNote,
   trend,
   waiting,
@@ -32,8 +35,7 @@ const ui = {
   auto: byId('auto', HTMLInputElement),
   play: byId('play', HTMLButtonElement),
   voice: byId('voice', HTMLSelectElement),
-  tolerance: byId('tolerance', HTMLInputElement),
-  toleranceLabel: byId('tolerance-label', HTMLOutputElement),
+  level: byId('level', HTMLSelectElement),
   noteLabel: byId('note-label', HTMLParagraphElement),
   note: byId('note', HTMLParagraphElement),
   youNote: byId('you-note', HTMLElement),
@@ -58,17 +60,34 @@ const ui = {
 const WINDOW_MS = 8000;
 /** How far back to look to say whether you're getting closer. */
 const TREND_MS = 300;
-/** Quieter than this (RMS) is treated as silence. */
-const SILENCE = 0.01;
+/**
+ * How loud (RMS) a sound must get to count, and how quiet it must get to stop: the
+ * gap between them keeps a note's fading end from flickering on and off.
+ */
+const SOUND_ON = 0.01;
+const SOUND_OFF = 0.006;
+/** How quickly the roll re-centres on your voice and the target, in ms (a time constant). */
+const RECENTER_MS = 400;
+/** How long the target plays for, and how long its echo lasts in a room, in ms. */
+const PLAY_MS = 1550;
+const ECHO_MS = 300;
+/** How often the readout's words and numbers change at most, so they can be read. */
+const TEXT_MS = 200;
 /** The longest a frame can count for, so a tab that stalled in the background doesn't count as a long hold. */
 const MAX_FRAME_MS = 100;
 
 let target: number | null = 57; // A3: in reach of most voices
 let voice: Voice = 'mid';
-let tolerance = Number(ui.tolerance.value);
+let tolerance: number = LEVELS.normal;
 let attempt = new Attempt();
 let hits = 0;
 let center = target;
+let sounding = false;
+/** Until when (on the frame clock) the microphone is ignored: it would hear the target being played. */
+let listenFrom = 0;
+/** When the readout's words last changed, and in which state: they change straight away when the state does. */
+let textAt = -Infinity;
+let textState = '';
 const history: Sample[] = [];
 const smoother = new PitchSmoother();
 
@@ -101,6 +120,7 @@ function setTarget(note: number | null): void {
   setText(ui.scoreLabel, note === null ? 'in tune (last 8 s)' : 'notes hit');
   setText(ui.note, note === null ? '–' : noteName(note));
   ui.note.style.color = '';
+  textAt = -Infinity;
   setText(ui.announce, note === null ? 'Free singing: measured against the nearest note' : `Target ${noteName(note)}`);
 }
 
@@ -116,9 +136,8 @@ ui.voice.addEventListener('change', () => {
   if (isVoice(ui.voice.value)) voice = ui.voice.value;
   newNote();
 });
-ui.tolerance.addEventListener('input', () => {
-  tolerance = Number(ui.tolerance.value);
-  ui.toleranceLabel.value = `±${String(tolerance)}¢`;
+ui.level.addEventListener('change', () => {
+  if (isLevel(ui.level.value)) tolerance = LEVELS[ui.level.value];
 });
 
 // Clicking a row of the roll makes it the target; clicking the target again clears it.
@@ -127,9 +146,14 @@ ui.roll.addEventListener('click', (e) => {
   setTarget(note === target ? null : clamp(note, LOWEST_NOTE, HIGHEST_NOTE));
 });
 
-/** Plays the target for a second and a half, so you can hear it if you want to. */
+/**
+ * Plays the target for a second and a half, so you can hear it if you want to. The
+ * microphone would hear it too (echo cancellation is off, to keep a sung note true),
+ * so the app stops listening until it and its echo have died away.
+ */
 function playTarget(): void {
   if (target === null || !audio) return;
+  listenFrom = performance.now() + PLAY_MS + ECHO_MS;
   const { ctx } = audio;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -142,7 +166,7 @@ function playTarget(): void {
   gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
   osc.connect(gain).connect(ctx.destination);
   osc.start(t);
-  osc.stop(t + 1.55);
+  osc.stop(t + PLAY_MS / 1000);
 }
 ui.play.addEventListener('click', playTarget);
 
@@ -194,22 +218,29 @@ function frame(now: number): void {
   const dt = lastFrame ? Math.min(now - lastFrame, MAX_FRAME_MS) : 16;
   lastFrame = now;
 
+  // While the target plays, what the microphone hears is the speaker, not you.
+  const playing = now < listenFrom;
   audio.analyser.getFloatTimeDomainData(audio.buf);
-  const hz = loudness(audio.buf) > SILENCE ? detectPitch(audio.buf, audio.ctx.sampleRate) : null;
-  const note = smoother.push(hz === null ? null : freqToMidi(hz));
+  sounding = !playing && loudness(audio.buf) > (sounding ? SOUND_OFF : SOUND_ON);
+  const hz = sounding ? detectPitch(audio.buf, audio.ctx.sampleRate) : null;
+  const sample: Sample = { t: now, note: smoother.push(hz === null ? null : freqToMidi(hz)), heard: null };
 
-  history.push({ t: now, note });
+  history.push(sample);
   while (history.length && now - (history[0]?.t ?? now) > WINDOW_MS) history.shift();
+  // Judge what a listener hears, with the wobble averaged out, not each instant.
+  sample.heard = heardPitch(history, now);
+  const note = sample.heard;
 
   const cents = note === null ? null : centsOff(note, target);
-  if (target !== null && attempt.update(now, dt, cents, tolerance)) celebrate(target);
+  // Listening doesn't count for or against holding the note.
+  if (target !== null && !playing && attempt.update(now, dt, cents, tolerance)) celebrate(target);
   const lockedFor = attempt.lockedAt === null ? null : now - attempt.lockedAt;
   if (lockedFor !== null && ui.auto.checked && lockedFor >= ADVANCE_MS) newNote();
   else showCountdown(lockedFor !== null && ui.auto.checked ? lockedFor / ADVANCE_MS : 0);
 
   // Keep both your voice and the target on screen, moving smoothly.
   const want = note === null ? (target ?? center) : target === null ? note : (note + target) / 2;
-  center += (want - center) * 0.04;
+  center += (want - center) * (1 - Math.exp(-dt / RECENTER_MS));
 
   const scene: Scene = {
     now,
@@ -224,7 +255,7 @@ function frame(now: number): void {
   };
   drawRoll(ui.roll, scene);
   drawGauge(ui.gauge, scene);
-  showReadout(now, note, cents);
+  showReadout(now, note, cents, playing);
   requestAnimationFrame(frame);
 }
 
@@ -253,14 +284,38 @@ function showCountdown(fraction: number): void {
   ui.next.style.setProperty('--countdown', String(Math.min(1, fraction)));
 }
 
-function showReadout(now: number, note: number | null, cents: number | null): void {
+function showReadout(now: number, note: number | null, cents: number | null, playing: boolean): void {
   const percent = Math.round(attempt.progress * 100);
   ui.holdBar.style.width = `${String(percent)}%`;
   ui.hold.setAttribute('aria-valuenow', String(percent));
 
+  // Colours follow your voice every frame.
+  const locked = attempt.locked && target !== null;
+  const color = cents === null ? '' : colorFor(cents, tolerance);
+  ui.youNote.style.color = color;
+  if (target === null) ui.note.style.color = color;
+  ui.advice.style.color = locked ? 'var(--good)' : playing ? '' : color;
+
+  // Words and numbers change at most every TEXT_MS, or they'd blur at 60 a second.
+  const state = locked
+    ? 'locked'
+    : playing
+      ? 'listening'
+      : cents === null
+        ? 'silent'
+        : isInTune(cents, tolerance)
+          ? 'in tune'
+          : 'off';
+  if (state === textState && now - textAt < TEXT_MS) return;
+  textState = state;
+  textAt = now;
+  showWords(now, note, cents, state);
+}
+
+function showWords(now: number, note: number | null, cents: number | null, state: string): void {
   if (target === null) {
     const share = inTuneShare(
-      history.filter((p) => now - p.t <= WINDOW_MS).map((p) => (p.note === null ? null : centsOff(p.note, null))),
+      history.filter((p) => now - p.t <= WINDOW_MS).map((p) => (p.heard === null ? null : centsOff(p.heard, null))),
       tolerance,
     );
     setText(ui.score, share === null ? '–' : `${String(Math.round(share * 100))}%`);
@@ -268,46 +323,37 @@ function showReadout(now: number, note: number | null, cents: number | null): vo
     setText(ui.score, String(hits));
   }
 
-  if (note === null || cents === null) {
-    setText(ui.youNote, '—');
-    setText(ui.youDetail, '');
-    ui.youNote.style.color = '';
-    if (!attempt.locked) {
-      setText(ui.advice, waiting(target));
-      ui.advice.style.color = '';
-      showTrend('steady', '');
-    }
-    return;
-  }
+  setText(ui.youNote, note === null ? '—' : noteName(Math.round(note)));
+  setText(ui.youDetail, cents === null ? '' : `· ${cents >= 0 ? '+' : '−'}${describeDistance(cents)}`);
+  if (target === null && note !== null) setText(ui.note, noteName(Math.round(note)));
 
-  const color = colorFor(cents, tolerance);
-  setText(ui.youNote, noteName(Math.round(note)));
-  ui.youNote.style.color = color;
-  setText(ui.youDetail, `· ${midiToFreq(note).toFixed(1)} Hz · ${cents >= 0 ? '+' : '−'}${describeDistance(cents)}`);
-  if (target === null) {
-    setText(ui.note, noteName(Math.round(note)));
-    ui.note.style.color = color;
-  }
-
-  if (attempt.locked && target !== null) {
+  if (state === 'locked') {
     setText(ui.advice, `Nailed it! ✓ Found it in ${(attempt.took / 1000).toFixed(1)} s`);
-    ui.advice.style.color = 'var(--good)';
     showTrend('steady', ui.auto.checked ? 'Next note coming up…' : 'Press N or 🎲 for a new note');
     return;
   }
+  if (state === 'listening' && target !== null) {
+    setText(ui.advice, listening(target));
+    showTrend('steady', '');
+    return;
+  }
+  if (cents === null) {
+    setText(ui.advice, waiting(target));
+    showTrend('steady', '');
+    return;
+  }
   setText(ui.advice, advice(cents, tolerance, target));
-  ui.advice.style.color = color;
 
   let before: Sample | undefined;
   for (let i = history.length - 1; i >= 0 && !before; i--) {
     const p = history[i];
     if (p && now - p.t >= TREND_MS) before = p;
   }
-  if (target === null || isInTune(cents, tolerance) || before?.note == null) {
+  if (target === null || state === 'in tune' || before?.heard == null) {
     showTrend('steady', '');
     return;
   }
-  const way = trend(centsOff(before.note, target), cents);
+  const way = trend(centsOff(before.heard, target), cents);
   showTrend(way, way === 'closer' ? 'Getting closer — keep going' : way === 'away' ? 'Moving away — wrong way' : '');
 }
 
