@@ -3,6 +3,15 @@
 
 import { clamp, noteName } from './music';
 
+/**
+ * How close counts as in tune, in cents either way. Listeners don't notice a voice is
+ * off until about 50¢; experts hear 10–20¢. Easy stops short of 50¢, since with no
+ * target (measured against the nearest note) 50¢ would make everything in tune.
+ */
+export const LEVELS = { easy: 40, normal: 25, strict: 10 } as const;
+export type Level = keyof typeof LEVELS;
+export const isLevel = (value: string): value is Level => Object.hasOwn(LEVELS, value);
+
 /** How long to stay in tune to lock a note in. */
 export const HOLD_MS = 1000;
 
@@ -56,6 +65,9 @@ export function advice(cents: number, tolerance: number, target: number | null):
 
 export const waiting = (target: number | null): string =>
   target === null ? 'Sing a note…' : `Sing toward ${noteName(target)}`;
+
+/** What to do while the target plays: listen, not sing yet. */
+export const listening = (target: number): string => `Listen to ${noteName(target)}, then sing it`;
 
 /**
  * Whether the voice moved toward the target over a short stretch.

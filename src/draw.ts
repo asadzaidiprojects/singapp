@@ -1,12 +1,15 @@
 // The two pictures: the piano roll with your pitch over time, and the distance gauge.
 
 import { clamp, isBlackKey, noteName, pitchClass } from './music';
+import { MAX_JUMP } from './pitch';
 import { centsOff, colorFor, describeDistance, gaugeOffset, isInTune } from './tuning';
 
 export interface Sample {
   t: number;
-  /** The sung pitch as a MIDI note number, or null for silence. */
+  /** The sung pitch at this instant, as a MIDI note number; null for silence. */
   note: number | null;
+  /** The pitch a listener hears: the wobble averaged out (see heardPitch). What's judged. */
+  heard: number | null;
 }
 
 export interface Scene {
@@ -35,6 +38,7 @@ const COLORS = {
   octave: 'rgba(125,138,165,.35)',
   tick: 'rgba(125,138,165,.5)',
   now: 'rgba(110,168,255,.25)',
+  raw: 'rgba(230,235,245,.22)',
   targetRow: 'rgba(61,220,132,.12)',
   targetBand: 'rgba(61,220,132,.3)',
   held: 'rgba(61,220,132,.35)',
@@ -47,8 +51,6 @@ const COLORS = {
 const LABEL_WIDTH = 52;
 /** Room on the right of your voice on the roll, for the arrow. */
 const NOW_MARGIN = 40;
-/** A bigger jump between frames than this many semitones is a misreading (an octave error), not singing. */
-const MAX_JUMP = 1.5;
 /** How long each part of a found note's celebration lasts, in ms. */
 const FLASH_MS = 600;
 const RIPPLE_MS = 700;
@@ -138,21 +140,31 @@ function drawTargetRow({ ctx, w, rowH, yOf }: Roll, target: number, s: Scene): v
   ctx.fillText(noteName(target), 10, y);
 }
 
-/** Your pitch over the last few seconds, coloured by its distance, fading with age. */
+/**
+ * Your pitch over the last few seconds: what you sang instant by instant as a faint
+ * line, wobbles and all, and what's heard (and judged) as a bold one, coloured by its
+ * distance and fading with age.
+ */
 function drawTrail({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
   const xOf = (t: number): number => nowX - ((s.now - t) / s.windowMs) * (nowX - LABEL_WIDTH);
   ctx.lineCap = 'round';
-  ctx.lineWidth = 4;
-  for (let i = 1; i < s.history.length; i++) {
-    const p = s.history[i - 1];
-    const q = s.history[i];
-    if (p?.note == null || q?.note == null || Math.abs(q.note - p.note) > MAX_JUMP) continue;
-    const age = (s.now - q.t) / s.windowMs;
-    ctx.strokeStyle = colorFor(centsOff(q.note, s.target), s.tolerance, 0.3 + 0.7 * (1 - age));
-    ctx.beginPath();
-    ctx.moveTo(xOf(p.t), yOf(p.note));
-    ctx.lineTo(xOf(q.t), yOf(q.note));
-    ctx.stroke();
+  for (const line of ['note', 'heard'] as const) {
+    ctx.lineWidth = line === 'note' ? 2 : 4;
+    for (let i = 1; i < s.history.length; i++) {
+      const p = s.history[i - 1];
+      const q = s.history[i];
+      if (!p || !q) continue;
+      const from = p[line];
+      const to = q[line];
+      if (from === null || to === null || Math.abs(to - from) > MAX_JUMP) continue;
+      const age = (s.now - q.t) / s.windowMs;
+      ctx.strokeStyle =
+        line === 'note' ? COLORS.raw : colorFor(centsOff(to, s.target), s.tolerance, 0.3 + 0.7 * (1 - age));
+      ctx.beginPath();
+      ctx.moveTo(xOf(p.t), yOf(from));
+      ctx.lineTo(xOf(q.t), yOf(to));
+      ctx.stroke();
+    }
   }
 
   ctx.strokeStyle = COLORS.now;
@@ -165,7 +177,7 @@ function drawTrail({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
 
 /** Your voice now: a dot, with an arrow to the target labelled with the distance while you're off it. */
 function drawVoiceOnRoll({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
-  const note = s.history.at(-1)?.note;
+  const note = s.history.at(-1)?.heard;
   if (note == null) return;
   const cents = centsOff(note, s.target);
   const color = colorFor(cents, s.tolerance);
@@ -254,7 +266,7 @@ export function drawGauge(canvas: HTMLCanvasElement, s: Scene): void {
     half,
     yOf: (cents) => mid - half * gaugeOffset(cents, hasTarget),
   };
-  const note = s.history.at(-1)?.note ?? null;
+  const note = s.history.at(-1)?.heard ?? null;
   const cents = note === null ? null : centsOff(note, s.target);
   drawTrack(gauge, s);
   drawZone(gauge, s, s.lockedFor !== null || (cents !== null && isInTune(cents, s.tolerance)));

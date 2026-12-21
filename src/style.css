@@ -105,17 +105,6 @@ button:disabled {
   cursor: default;
 }
 
-input[type='range'] {
-  accent-color: var(--accent);
-  width: 100px;
-}
-
-output {
-  color: var(--fg);
-  min-width: 34px;
-  font-variant-numeric: tabular-nums;
-}
-
 kbd {
   font:
     11px ui-monospace,
@@ -151,6 +140,7 @@ kbd {
 }
 
 .you {
+  white-space: nowrap; /* wrapping would move everything below it */
   color: var(--dim);
   font-size: 14px;
   margin-top: 4px;

@@ -9,9 +9,12 @@ import {
   gaugeOffset,
   hueFor,
   inTuneShare,
+  LEVELS,
+  isLevel,
   isVoice,
   randomNote,
   trend,
+  listening,
   waiting,
 } from '../../src/tuning';
 
@@ -36,6 +39,7 @@ describe('distance', () => {
     expect(advice(-15, 15, null)).toBe('In tune ✓');
     expect(waiting(57)).toBe('Sing toward A3');
     expect(waiting(null)).toBe('Sing a note…');
+    expect(listening(57)).toBe('Listen to A3, then sing it');
   });
 
   it('tells closer from further, ignoring wobble', () => {
@@ -119,6 +123,19 @@ describe('Attempt', () => {
     expect(run(a, 0, 1100, 0)).toBe(true);
     expect(run(a, 400, 1000, 1100)).toBe(false);
     expect(a.locked).toBe(true);
+  });
+});
+
+describe('levels', () => {
+  it('run from loose to strict, and Easy still leaves something to miss with no target', () => {
+    expect(LEVELS.easy).toBeGreaterThan(LEVELS.normal);
+    expect(LEVELS.normal).toBeGreaterThan(LEVELS.strict);
+    expect(LEVELS.easy).toBeLessThan(50); // the nearest note is never more than 50¢ away
+  });
+
+  it('knows its levels, and nothing else', () => {
+    expect([isLevel('easy'), isLevel('normal'), isLevel('strict')]).toEqual([true, true, true]);
+    expect([isLevel('hard'), isLevel('constructor'), isLevel('')]).toEqual([false, false, false]);
   });
 });
 

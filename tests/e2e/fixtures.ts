@@ -5,8 +5,11 @@ export { expect };
 
 declare global {
   interface Window {
-    /** Set by the fake microphone: sing at `hz` (gliding over `seconds`), or stop with null. */
-    sing: (hz: number | null, seconds?: number) => void;
+    /**
+     * Set by the fake microphone: sing at `hz` (gliding over `seconds`, with a 5.5 Hz
+     * vibrato `vibrato` cents either way), or stop with null.
+     */
+    sing: (hz: number | null, seconds?: number, vibrato?: number) => void;
   }
 }
 
@@ -18,23 +21,25 @@ function fakeMicrophone(): void {
   let ctx: AudioContext | null = null;
   let osc: OscillatorNode | null = null;
   let gain: GainNode | null = null;
-  let pending: [number | null, number] = [null, 0];
+  let depth: GainNode | null = null;
+  let pending: [number | null, number, number] = [null, 0, 0];
 
-  const apply = (hz: number | null, seconds: number) => {
-    if (!ctx || !osc || !gain) {
-      pending = [hz, seconds];
+  const apply = (hz: number | null, seconds: number, vibrato: number) => {
+    if (!ctx || !osc || !gain || !depth) {
+      pending = [hz, seconds, vibrato];
       return;
     }
     const t = ctx.currentTime;
     gain.gain.setValueAtTime(hz === null ? 0 : 0.3, t);
+    depth.gain.setValueAtTime(vibrato, t);
     if (hz === null) return;
     osc.frequency.cancelScheduledValues(t);
     osc.frequency.setValueAtTime(osc.frequency.value, t);
     if (seconds > 0) osc.frequency.exponentialRampToValueAtTime(hz, t + seconds);
     else osc.frequency.setValueAtTime(hz, t);
   };
-  window.sing = (hz, seconds = 0) => {
-    apply(hz, seconds);
+  window.sing = (hz, seconds = 0, vibrato = 0) => {
+    apply(hz, seconds, vibrato);
   };
 
   navigator.mediaDevices.getUserMedia = () => {
@@ -45,6 +50,13 @@ function fakeMicrophone(): void {
     osc.type = 'triangle';
     gain = ctx.createGain();
     gain.gain.value = 0;
+    // Vibrato: a slow wave swinging the pitch (detune is in cents) either way.
+    const wobble = ctx.createOscillator();
+    wobble.frequency.value = 5.5;
+    depth = ctx.createGain();
+    depth.gain.value = 0;
+    wobble.connect(depth).connect(osc.detune);
+    wobble.start();
     const out = ctx.createMediaStreamDestination();
     osc.connect(gain).connect(out);
     osc.start();
@@ -95,8 +107,7 @@ export class AppPage {
   readonly next;
   readonly play;
   readonly voice;
-  readonly tolerance;
-  readonly toleranceLabel;
+  readonly level;
   readonly noteLabel;
   readonly note;
   readonly youNote;
@@ -118,8 +129,7 @@ export class AppPage {
     this.next = page.locator('#next');
     this.play = page.locator('#play');
     this.voice = page.locator('#voice');
-    this.tolerance = page.locator('#tolerance');
-    this.toleranceLabel = page.locator('#tolerance-label');
+    this.level = page.getByRole('combobox', { name: /^Accuracy/ });
     this.noteLabel = page.locator('#note-label');
     this.note = page.locator('#note');
     this.youNote = page.locator('#you-note');
@@ -139,14 +149,17 @@ export class AppPage {
     await expect(this.intro).toBeHidden();
   }
 
-  /** Sings a MIDI note (fractions for between notes), gliding there over `seconds`. */
-  async sing(note: number | null, seconds = 0): Promise<void> {
+  /**
+   * Sings a MIDI note (fractions for between notes), gliding there over `seconds`,
+   * with a vibrato of `vibrato` cents either way.
+   */
+  async sing(note: number | null, seconds = 0, vibrato = 0): Promise<void> {
     const freq = note === null ? null : midiToFreq(note);
     await this.page.evaluate(
-      ([f, s]) => {
-        window.sing(f, s);
+      ([f, s, v]) => {
+        window.sing(f, s, v);
       },
-      [freq, seconds] as const,
+      [freq, seconds, vibrato] as const,
     );
   }
 

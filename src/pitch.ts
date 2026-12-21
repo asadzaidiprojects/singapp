@@ -1,4 +1,14 @@
-// Finding the pitch of a voice in a short buffer of microphone samples.
+// Finding the pitch of a voice in a short buffer of microphone samples, and the
+// pitch a listener hears from a run of them.
+
+/** A bigger jump between readings than this many semitones is a new note (or an octave error), not a wobble. */
+export const MAX_JUMP = 1.5;
+
+/**
+ * How long a stretch of singing the heard pitch is averaged over: more than two
+ * cycles of a 5 Hz vibrato, so a wobble evens out.
+ */
+export const LISTEN_MS = 500;
 
 export interface PitchOptions {
   /** Lowest pitch to look for. 70 Hz is below a bass's low E (82 Hz). */
@@ -106,4 +116,40 @@ export class PitchSmoother {
     this.last = sorted[Math.floor(sorted.length / 2)] ?? null;
     return this.last;
   }
+}
+
+/**
+ * The pitch a listener hears now: an average of the last `windowMs` of readings, as
+ * a voice wobbles around a note and its vibrato swings either side of it. Only the
+ * current run of singing counts: the average starts again after silence or a jump.
+ * Null while silent.
+ *
+ * The average is weighted by a Hann window, which counts readings less toward
+ * either end of the run. So each frame's new reading fades in and the oldest fades
+ * out, rather than jumping the average as they come and go: with a plain average, a
+ * vibrato made the result step a few cents every frame.
+ */
+export function heardPitch(
+  readings: readonly { t: number; note: number | null }[],
+  now: number,
+  windowMs = LISTEN_MS,
+): number | null {
+  let first = readings.length;
+  let next: number | null = null;
+  for (let i = readings.length - 1; i >= 0; i--) {
+    const r = readings[i];
+    if (!r || now - r.t > windowMs || r.note === null) break;
+    if (next !== null && Math.abs(next - r.note) > MAX_JUMP) break;
+    first = i;
+    next = r.note;
+  }
+  const n = readings.length - first;
+  let sum = 0;
+  let total = 0;
+  for (let k = 0; k < n; k++) {
+    const weight = Math.sin((Math.PI * (k + 1)) / (n + 1)) ** 2;
+    sum += weight * (readings[first + k]?.note ?? 0);
+    total += weight;
+  }
+  return n ? sum / total : null;
 }
