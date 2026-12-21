@@ -1,141 +1,125 @@
 import { describe, expect, it } from 'vitest';
-import { freqToMidi, isBlackKey, midiToFreq, noteName } from '../../src/music';
 import {
   Attempt,
   HOLD_MS,
+  TOLERANCE,
   VOICE_RANGES,
   advice,
   centsOff,
-  describeDistance,
-  gaugeOffset,
   hueFor,
-  inTuneShare,
+  isOnNote,
+  isVoice,
+  offsetFor,
   randomNote,
-  trend,
-  waiting,
 } from '../../src/tuning';
 
-describe('notes', () => {
-  it('names notes in scientific pitch notation', () => {
-    expect(noteName(60)).toBe('C4');
-    expect(noteName(57)).toBe('A3');
-    expect(noteName(66)).toBe('F♯4');
-    expect(noteName(36)).toBe('C2');
-    expect(noteName(59)).toBe('B3');
+describe('distance', () => {
+  it('is in cents from the target, negative when low', () => {
+    expect(centsOff(54, 57)).toBeCloseTo(-300);
+    expect(centsOff(57.1, 57)).toBeCloseTo(10);
   });
 
-  it('converts between Hz and note numbers', () => {
-    expect(midiToFreq(69)).toBe(440);
-    expect(midiToFreq(57)).toBeCloseTo(220);
-    expect(freqToMidi(261.6256)).toBeCloseTo(60, 4);
-  });
-
-  it('knows the black keys', () => {
-    expect([60, 61, 62, 63, 64, 65, 66].map(isBlackKey)).toEqual([false, true, false, true, false, false, true]);
+  it('counts as on the note within the tolerance either way', () => {
+    expect([isOnNote(0), isOnNote(TOLERANCE), isOnNote(-TOLERANCE)]).toEqual([true, true, true]);
+    expect([isOnNote(TOLERANCE + 1), isOnNote(-TOLERANCE - 1)]).toEqual([false, false]);
   });
 });
 
-describe('distance', () => {
-  it('is measured from the target, or the nearest note without one', () => {
-    expect(centsOff(54, 57)).toBeCloseTo(-300);
-    expect(centsOff(57.1, 57)).toBeCloseTo(10);
-    expect(centsOff(60.4, null)).toBeCloseTo(40);
-    expect(centsOff(60.6, null)).toBeCloseTo(-40);
+describe('advice', () => {
+  it('says which way to go, and whether it is far, in words only', () => {
+    expect(advice(-300)).toBe('Go up ↑');
+    expect(advice(-40)).toBe('Up a little ↑');
+    expect(advice(40)).toBe('Down a little ↓');
+    expect(advice(250)).toBe('Go down ↓');
+    expect(advice(10)).toBe('Hold it…');
   });
 
-  it('is described in cents under a semitone and semitones above', () => {
-    expect(describeDistance(-45)).toBe('45¢');
-    expect(describeDistance(230)).toBe('2.3 semitones');
-    expect(describeDistance(-100)).toBe('1.0 semitones');
-  });
-
-  it('says which way to go', () => {
-    expect(advice(-300, 15, 57)).toBe('3.0 semitones low — go up ↑');
-    expect(advice(40, 15, 57)).toBe('40¢ high — go down ↓');
-    expect(advice(10, 15, 57)).toBe('That’s it — hold it…');
-    expect(advice(-15, 15, null)).toBe('In tune ✓');
-    expect(waiting(57)).toBe('Sing toward A3');
-    expect(waiting(null)).toBe('Sing a note…');
-  });
-
-  it('tells closer from further, ignoring wobble', () => {
-    expect(trend(-300, -200)).toBe('closer');
-    expect(trend(-50, 60)).toBe('away');
-    expect(trend(-40, 35)).toBe('steady');
-    expect(trend(100, 105)).toBe('steady');
+  it('calls a full semitone far', () => {
+    expect(advice(-99)).toBe('Up a little ↑');
+    expect(advice(-100)).toBe('Go up ↑');
   });
 });
 
 describe('colour', () => {
-  it('is green in tune, then goes from yellow to red as you get further off', () => {
-    expect(hueFor(0, 15)).toBe(145);
-    expect(hueFor(-15, 15)).toBe(145);
-    const hues = [16, 30, 60, 120, 200, 300].map((c) => hueFor(c, 15));
+  it('is green on the note, then goes from yellow to red as you get further off', () => {
+    expect(hueFor(0)).toBe(145);
+    expect(hueFor(-TOLERANCE)).toBe(145);
+    const hues = [16, 30, 60, 120, 200, 300].map(hueFor);
     expect(hues[0]).toBeGreaterThan(60);
     for (let i = 1; i < hues.length; i++) expect(hues[i]).toBeLessThan(hues[i - 1] ?? 0);
-    expect(hueFor(300, 15)).toBe(0);
-    expect(hueFor(-900, 15)).toBe(0);
+    expect(hueFor(300)).toBe(0);
+    expect(hueFor(-900)).toBe(0);
   });
 });
 
-describe('gauge', () => {
+describe('offsetFor', () => {
   it('runs from -1 at the bottom to 1 at the top, the same each side', () => {
-    expect(gaugeOffset(0, true)).toBe(0);
-    expect(gaugeOffset(1200, true)).toBeCloseTo(1);
-    expect(gaugeOffset(-5000, true)).toBeCloseTo(-1);
-    expect(gaugeOffset(-250, true)).toBeCloseTo(-gaugeOffset(250, true));
-    expect(gaugeOffset(-50, false)).toBe(-1);
-    expect(gaugeOffset(25, false)).toBe(0.5);
+    expect(offsetFor(0)).toBe(0);
+    expect(offsetFor(1200)).toBeCloseTo(1);
+    expect(offsetFor(-5000)).toBeCloseTo(-1);
+    expect(offsetFor(-250)).toBeCloseTo(-offsetFor(250));
   });
 
-  it('gives a semitone about 40% of each half, so small and large distances both show', () => {
-    expect(gaugeOffset(100, true)).toBeGreaterThan(0.35);
-    expect(gaugeOffset(100, true)).toBeLessThan(0.45);
-    expect(gaugeOffset(15, true)).toBeGreaterThan(0.08);
-    const steps = [10, 50, 100, 300, 700, 1200].map((c) => gaugeOffset(c, true));
+  it('gives a semitone about 40% of each half, so near and far both show', () => {
+    expect(offsetFor(100)).toBeGreaterThan(0.35);
+    expect(offsetFor(100)).toBeLessThan(0.45);
+    expect(offsetFor(TOLERANCE)).toBeGreaterThan(0.08); // the band is easy to see
+    const steps = [10, 50, 100, 300, 700, 1200].map(offsetFor);
     for (let i = 1; i < steps.length; i++) expect(steps[i]).toBeGreaterThan(steps[i - 1] ?? 0);
   });
 });
 
 describe('Attempt', () => {
-  const run = (a: Attempt, cents: number | null, ms: number, from: number) => {
+  /** Feeds `ms` of 16 ms frames; true if any of them locked. */
+  const sing = (a: Attempt, cents: number | null, ms: number) => {
     let locked = false;
-    for (let t = from; t < from + ms; t += 16) locked = a.update(t, 16, cents, 15) || locked;
+    for (let t = 0; t < ms; t += 16) locked = a.update(16, cents) || locked;
     return locked;
   };
 
-  it('locks after a second in tune, timed from the first sound', () => {
+  it('locks after a second on the note, and says so once', () => {
     const a = new Attempt();
-    expect(run(a, null, 500, 0)).toBe(false); // silence before singing doesn't count
-    expect(run(a, -300, 1500, 500)).toBe(false);
+    expect(sing(a, -300, 2000)).toBe(false);
     expect(a.progress).toBe(0);
-    expect(run(a, 5, HOLD_MS + 32, 2000)).toBe(true);
+    expect(sing(a, 5, HOLD_MS - 32)).toBe(false);
+    expect(sing(a, 5, 64)).toBe(true);
     expect(a.locked).toBe(true);
     expect(a.progress).toBe(1);
-    expect(a.took).toBeGreaterThan(2450); // from 500 ms, when singing began
-    expect(a.took).toBeLessThan(2550);
+    expect(sing(a, 5, 1000)).toBe(false);
   });
 
-  it('drains twice as fast out of tune, so drifting through the note doesn’t count', () => {
+  it('drains twice as fast off the note, so sliding through it doesn’t count', () => {
     const a = new Attempt();
-    run(a, 0, 600, 0);
+    sing(a, 0, 600);
     expect(a.progress).toBeCloseTo(0.6, 1);
-    run(a, 40, 160, 600);
+    sing(a, 40, 160);
     expect(a.progress).toBeCloseTo(0.28, 1);
-    run(a, 40, 1000, 800);
+    sing(a, 40, 1000);
     expect(a.progress).toBe(0);
   });
 
-  it('stays locked and reports the lock only once', () => {
+  it('drains at the same rate in silence', () => {
     const a = new Attempt();
-    expect(run(a, 0, 1100, 0)).toBe(true);
-    expect(run(a, 400, 1000, 1100)).toBe(false);
+    sing(a, 0, 800);
+    sing(a, null, 400);
+    expect(a.progress).toBeCloseTo(0.4, 1);
+  });
+
+  it('stays locked once locked, whatever comes after', () => {
+    const a = new Attempt();
+    sing(a, 0, 1100);
+    sing(a, 400, 1000);
     expect(a.locked).toBe(true);
   });
 });
 
-describe('randomNote', () => {
-  it('stays in the voice’s range and never repeats the current note', () => {
+describe('voices', () => {
+  it('knows its voices', () => {
+    expect([isVoice('low'), isVoice('mid'), isVoice('high')]).toEqual([true, true, true]);
+    expect([isVoice('tenor'), isVoice('toString'), isVoice('')]).toEqual([false, false, false]);
+  });
+
+  it('picks notes in the voice’s range, never the current one', () => {
     for (const voice of ['low', 'mid', 'high'] as const) {
       const [lo, hi] = VOICE_RANGES[voice];
       const seen = new Set<number>();
@@ -147,7 +131,7 @@ describe('randomNote', () => {
         seen.add(n);
       }
       // every note but the current one turns up
-      expect(seen.size).toBe(hi - lo + 1 - (57 >= lo && 57 <= hi ? 1 : 0));
+      expect(seen.size).toBe(hi - lo + (57 >= lo && 57 <= hi ? 0 : 1));
     }
   });
 
@@ -156,12 +140,5 @@ describe('randomNote', () => {
     expect(randomNote('mid', 57, () => 0.9999)).toBe(67);
     expect(randomNote('mid', 67, () => 0.9999)).toBe(66);
     expect(randomNote('mid', null, () => 0.9999)).toBe(67);
-  });
-});
-
-describe('inTuneShare', () => {
-  it('counts only sung readings, and waits for enough of them', () => {
-    expect(inTuneShare([0, 0, null], 15)).toBeNull();
-    expect(inTuneShare([...Array<number>(6).fill(5), ...Array<number>(4).fill(40), null, null], 15)).toBe(0.6);
   });
 });
