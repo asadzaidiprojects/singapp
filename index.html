@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Pitch Mirror</title>
-    <meta name="description" content="Sing a note and see whether you're on it, and which way to go if you're not." />
+    <meta name="description" content="Find a note with your voice: see which way to go until you're on it." />
     <meta name="theme-color" content="#161d2d" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <script type="module" src="/src/main.ts"></script>
@@ -13,14 +13,6 @@
     <header>
       <h1>Pitch Mirror</h1>
       <label
-        >Target
-        <select id="target">
-          <option value="">Free (nearest note)</option>
-        </select>
-      </label>
-      <button id="next" type="button" title="Pick a random target note (N)">🎲 New note<kbd>N</kbd></button>
-      <button id="play" type="button" title="Hear the target note (space)" disabled>▶ Hear it<kbd>Space</kbd></button>
-      <label
         >Voice
         <select id="voice">
           <option value="low">Low</option>
@@ -28,60 +20,31 @@
           <option value="high">High</option>
         </select>
       </label>
-      <label
-        >Tolerance
-        <input id="tolerance" type="range" min="5" max="50" step="1" value="15" />
-        <output id="tolerance-label" for="tolerance">±15¢</output>
-      </label>
+      <p class="found"><span id="found">0</span> found</p>
     </header>
 
-    <section class="readout">
+    <section class="prompt">
       <div>
-        <p class="label" id="note-label">Target</p>
+        <p class="label">Find</p>
         <p class="note" id="note">A3</p>
-        <p class="you">You: <b id="you-note">—</b> <span id="you-detail"></span></p>
       </div>
-      <div>
-        <p class="advice" id="advice">Sing a note…</p>
-        <p class="trend" id="trend"></p>
-        <div
-          id="hold"
-          class="hold"
-          role="progressbar"
-          aria-label="Held in tune"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="0"
-        >
-          <div id="hold-bar"></div>
-        </div>
-      </div>
-      <div class="stat">
-        <p class="big" id="score">0</p>
-        <p class="label" id="score-label">notes hit</p>
-      </div>
+      <p class="advice" id="advice">Sing any note</p>
+      <button id="next" type="button" title="Skip to another note (N)">Next note<kbd>N</kbd></button>
     </section>
     <p id="announce" class="visually-hidden" aria-live="polite"></p>
 
-    <main class="stage">
-      <div class="panel roll" id="roll-panel">
-        <canvas
-          id="roll"
-          role="img"
-          aria-label="Piano roll: your pitch over the last 8 seconds. Click a row to make it the target."
-        ></canvas>
-      </div>
-      <div class="panel gauge" id="gauge-panel">
-        <canvas id="gauge" role="img" aria-label="Distance from the target: too high above, too low below"></canvas>
-      </div>
+    <main class="panel" id="panel">
+      <canvas
+        id="view"
+        role="img"
+        aria-label="Your voice against the target note: above the green band is too high, below it too low"
+      ></canvas>
     </main>
 
     <div id="intro" class="intro">
-      <h2>Can you find the note?</h2>
+      <h2>Find the note with your voice</h2>
       <p>
-        Pick a target and start singing anywhere. The gauge and the piano roll show how far you are from the target and
-        which way to go. Slide your voice up or down until everything turns <span class="good">green</span>, then hold
-        it for a second to lock it in.
+        Sing any note. Follow the arrow until the dot turns <span class="good">green</span>, then hold it for a second.
       </p>
       <button id="start" type="button">Start singing</button>
       <p id="error" class="error"></p>
