@@ -20,7 +20,10 @@ export interface Scene {
   tolerance: number;
   /** From 0 to 1, how far toward locking the target in. */
   progress: number;
-  locked: boolean;
+  /** How long ago the target was locked in, in ms; null until it is. */
+  lockedFor: number | null;
+  /** Leave out movement that's only for show. */
+  reducedMotion: boolean;
 }
 
 const COLORS = {
@@ -38,6 +41,7 @@ const COLORS = {
   zone: 'rgba(61,220,132,.2)',
   zoneLit: 'rgba(61,220,132,.55)',
   check: '#0f1420',
+  banner: 'rgba(15,20,32,.85)',
 };
 /** Room on the left of the roll for note names. */
 const LABEL_WIDTH = 52;
@@ -45,6 +49,10 @@ const LABEL_WIDTH = 52;
 const NOW_MARGIN = 40;
 /** A bigger jump between frames than this many semitones is a misreading (an octave error), not singing. */
 const MAX_JUMP = 1.5;
+/** How long each part of a found note's celebration lasts, in ms. */
+const FLASH_MS = 600;
+const RIPPLE_MS = 700;
+const POP_MS = 250;
 
 // ---------- Piano roll ----------
 
@@ -75,6 +83,7 @@ export function drawRoll(canvas: HTMLCanvasElement, s: Scene): void {
   if (s.target !== null) drawTargetRow(roll, s.target, s);
   drawTrail(roll, s);
   drawVoiceOnRoll(roll, s);
+  if (s.target !== null && s.lockedFor !== null) drawCelebration(roll, s.target, s.lockedFor, s.reducedMotion);
 }
 
 /** A row per semitone, named, darker for black keys, with a stronger line under each C. */
@@ -118,6 +127,11 @@ function drawTargetRow({ ctx, w, rowH, yOf }: Roll, target: number, s: Scene): v
   if (s.progress > 0) {
     ctx.fillStyle = COLORS.held;
     ctx.fillRect(LABEL_WIDTH, y - rowH / 2, (w - LABEL_WIDTH) * s.progress, rowH);
+  }
+  // A bright flash across the row as the note is found, fading out
+  if (s.lockedFor !== null && s.lockedFor < FLASH_MS) {
+    ctx.fillStyle = `rgba(61,220,132,${String(0.6 * (1 - s.lockedFor / FLASH_MS))})`;
+    ctx.fillRect(0, y - rowH / 2, w, rowH);
   }
   ctx.fillStyle = COLORS.target;
   ctx.font = 'bold 12px system-ui, sans-serif';
@@ -167,6 +181,49 @@ function drawVoiceOnRoll({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
   drawDot(ctx, nowX, y, 8, color);
 }
 
+/** A found note: rings spreading from the target where your voice is, and its name popping up. */
+function drawCelebration({ ctx, w, h, yOf, nowX }: Roll, target: number, lockedFor: number, still: boolean): void {
+  const y = yOf(target);
+  if (!still) {
+    ctx.lineWidth = 3;
+    for (const delay of [0, 200]) {
+      const t = (lockedFor - delay) / RIPPLE_MS;
+      if (t <= 0 || t >= 1) continue;
+      ctx.strokeStyle = `rgba(61,220,132,${String(1 - t)})`;
+      ctx.beginPath();
+      ctx.arc(nowX, y, 10 + 80 * t, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  const scale = still ? 1 : easeOutBack(Math.min(1, lockedFor / POP_MS));
+  const label = `${noteName(target)} ✓`;
+  const x = (LABEL_WIDTH + w) / 2;
+  const by = h * 0.2;
+  ctx.save();
+  ctx.translate(x, by);
+  ctx.scale(scale, scale);
+  ctx.font = 'bold 44px system-ui, sans-serif';
+  const width = ctx.measureText(label).width + 48;
+  ctx.fillStyle = COLORS.banner;
+  ctx.strokeStyle = COLORS.target;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-width / 2, -36, width, 72, 36);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = COLORS.target;
+  ctx.textAlign = 'center';
+  ctx.fillText(label, 0, 2);
+  ctx.restore();
+}
+
+/** Overshoots a little and settles: 0 to 1, for a pop. */
+function easeOutBack(t: number): number {
+  const c = 1.70158;
+  return 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2;
+}
+
 // ---------- Gauge ----------
 
 interface Gauge {
@@ -200,11 +257,11 @@ export function drawGauge(canvas: HTMLCanvasElement, s: Scene): void {
   const note = s.history.at(-1)?.note ?? null;
   const cents = note === null ? null : centsOff(note, s.target);
   drawTrack(gauge, s);
-  drawZone(gauge, s, s.locked || (cents !== null && isInTune(cents, s.tolerance)));
+  drawZone(gauge, s, s.lockedFor !== null || (cents !== null && isInTune(cents, s.tolerance)));
   drawTicks(gauge, s.target);
   if (hasTarget && s.progress > 0) drawHoldRing(gauge, s.progress);
   if (cents !== null) drawVoiceOnGauge(gauge, cents, s.tolerance);
-  if (s.locked) drawCheck(ctx, gauge.cx, mid);
+  if (s.lockedFor !== null) drawCheck(ctx, gauge.cx, mid);
 }
 
 /** The track, painted with the colour each distance gets. */

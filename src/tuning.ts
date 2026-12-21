@@ -6,6 +6,9 @@ import { clamp, noteName } from './music';
 /** How long to stay in tune to lock a note in. */
 export const HOLD_MS = 1000;
 
+/** How long a found note is celebrated before moving on to the next. */
+export const ADVANCE_MS = 1500;
+
 /** Notes a random target is picked from, for each kind of voice. */
 export const VOICE_RANGES = {
   low: [40, 60], // E2 to C4
@@ -85,9 +88,17 @@ export function gaugeOffset(cents: number, hasTarget: boolean): number {
 export class Attempt {
   private held = 0;
   private started: number | null = null;
-  locked = false;
+  /** When it locked, on the clock `update` is given; null until then. */
+  lockedAt: number | null = null;
+
+  get locked(): boolean {
+    return this.lockedAt !== null;
+  }
+
   /** How long it took from the first sound to locking, in ms. */
-  took = 0;
+  get took(): number {
+    return this.lockedAt === null ? 0 : this.lockedAt - (this.started ?? this.lockedAt);
+  }
 
   /** Advances to `now`, by `dt` ms of singing `cents` off (null for silence). True on the frame it locks. */
   update(now: number, dt: number, cents: number | null, tolerance: number): boolean {
@@ -99,8 +110,7 @@ export class Attempt {
     }
     this.held += dt;
     if (this.held < HOLD_MS) return false;
-    this.locked = true;
-    this.took = now - (this.started ?? now);
+    this.lockedAt = now;
     return true;
   }
 

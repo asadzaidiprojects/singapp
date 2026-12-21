@@ -5,6 +5,7 @@ import { drawGauge, drawRoll, noteAtY, type Sample, type Scene } from './draw';
 import { HIGHEST_NOTE, LOWEST_NOTE, clamp, freqToMidi, midiToFreq, noteName } from './music';
 import { PitchSmoother, detectPitch, loudness } from './pitch';
 import {
+  ADVANCE_MS,
   Attempt,
   advice,
   centsOff,
@@ -28,6 +29,7 @@ function byId<T extends HTMLElement>(id: string, type: new () => T): T {
 const ui = {
   target: byId('target', HTMLSelectElement),
   next: byId('next', HTMLButtonElement),
+  auto: byId('auto', HTMLInputElement),
   play: byId('play', HTMLButtonElement),
   voice: byId('voice', HTMLSelectElement),
   tolerance: byId('tolerance', HTMLInputElement),
@@ -70,6 +72,9 @@ let center = target;
 const history: Sample[] = [];
 const smoother = new PitchSmoother();
 
+/** Animations are skipped for people who've asked for less motion. */
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
 let audio: { ctx: AudioContext; analyser: AnalyserNode; buf: Float32Array<ArrayBuffer> } | null = null;
 let lastFrame = 0;
 
@@ -91,6 +96,7 @@ function setTarget(note: number | null): void {
   ui.play.disabled = note === null || !audio;
   ui.rollPanel.classList.remove('win');
   ui.gaugePanel.classList.remove('win');
+  showCountdown(0);
   setText(ui.noteLabel, note === null ? 'Nearest note' : 'Target');
   setText(ui.scoreLabel, note === null ? 'in tune (last 8 s)' : 'notes hit');
   setText(ui.note, note === null ? '–' : noteName(note));
@@ -196,12 +202,10 @@ function frame(now: number): void {
   while (history.length && now - (history[0]?.t ?? now) > WINDOW_MS) history.shift();
 
   const cents = note === null ? null : centsOff(note, target);
-  if (target !== null && attempt.update(now, dt, cents, tolerance)) {
-    hits++;
-    ui.rollPanel.classList.add('win');
-    ui.gaugePanel.classList.add('win');
-    setText(ui.announce, `Nailed it: ${noteName(target)} in ${(attempt.took / 1000).toFixed(1)} seconds`);
-  }
+  if (target !== null && attempt.update(now, dt, cents, tolerance)) celebrate(target);
+  const lockedFor = attempt.lockedAt === null ? null : now - attempt.lockedAt;
+  if (lockedFor !== null && ui.auto.checked && lockedFor >= ADVANCE_MS) newNote();
+  else showCountdown(lockedFor !== null && ui.auto.checked ? lockedFor / ADVANCE_MS : 0);
 
   // Keep both your voice and the target on screen, moving smoothly.
   const want = note === null ? (target ?? center) : target === null ? note : (note + target) / 2;
@@ -215,12 +219,38 @@ function frame(now: number): void {
     target,
     tolerance,
     progress: attempt.progress,
-    locked: attempt.locked,
+    lockedFor: attempt.lockedAt === null ? null : now - attempt.lockedAt,
+    reducedMotion: reducedMotion.matches,
   };
   drawRoll(ui.roll, scene);
   drawGauge(ui.gauge, scene);
   showReadout(now, note, cents);
   requestAnimationFrame(frame);
+}
+
+function celebrate(found: number): void {
+  hits++;
+  ui.rollPanel.classList.add('win');
+  ui.gaugePanel.classList.add('win');
+  ui.note.style.color = 'var(--good)';
+  setText(ui.announce, `Nailed it: ${noteName(found)} in ${(attempt.took / 1000).toFixed(1)} seconds`);
+  pop(ui.note);
+  pop(ui.score);
+}
+
+/** A quick bounce, to mark a found note. */
+function pop(el: HTMLElement): void {
+  if (reducedMotion.matches) return;
+  el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.3)' }, { transform: 'scale(1)' }], {
+    duration: 450,
+    easing: 'ease-out',
+  });
+}
+
+/** Fills the Next note button as the move to the next note comes up: 0 is none, 1 is now. */
+function showCountdown(fraction: number): void {
+  ui.next.classList.toggle('counting', fraction > 0);
+  ui.next.style.setProperty('--countdown', String(Math.min(1, fraction)));
 }
 
 function showReadout(now: number, note: number | null, cents: number | null): void {
@@ -262,7 +292,7 @@ function showReadout(now: number, note: number | null, cents: number | null): vo
   if (attempt.locked && target !== null) {
     setText(ui.advice, `Nailed it! ✓ Found it in ${(attempt.took / 1000).toFixed(1)} s`);
     ui.advice.style.color = 'var(--good)';
-    showTrend('steady', 'Press N or 🎲 for a new note');
+    showTrend('steady', ui.auto.checked ? 'Next note coming up…' : 'Press N or 🎲 for a new note');
     return;
   }
   setText(ui.advice, advice(cents, tolerance, target));
@@ -297,7 +327,8 @@ const blank: Scene = {
   target,
   tolerance,
   progress: 0,
-  locked: false,
+  lockedFor: null,
+  reducedMotion: reducedMotion.matches,
 };
 drawRoll(ui.roll, blank);
 drawGauge(ui.gauge, blank);

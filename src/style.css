@@ -89,6 +89,17 @@ button:hover:not(:disabled) {
   border-color: var(--accent);
 }
 
+/* Fills as the move to the next note comes up, after a note is found. */
+#next.counting {
+  border-color: var(--good);
+  background: linear-gradient(90deg, rgb(61 220 132 / 45%) calc(var(--countdown, 0) * 100%), #1f2840 0);
+}
+
+input[type='checkbox'] {
+  accent-color: var(--good);
+  margin: 0;
+}
+
 button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -132,6 +143,7 @@ kbd {
 }
 
 .note {
+  transform-origin: left center;
   font-size: 60px;
   font-weight: 700;
   line-height: 1.05;
@@ -186,6 +198,7 @@ kbd {
 }
 
 .big {
+  transform-origin: right center;
   font-size: 34px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;

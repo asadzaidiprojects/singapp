@@ -94,6 +94,14 @@ describe('Attempt', () => {
     expect(a.progress).toBe(1);
     expect(a.took).toBeGreaterThan(2450); // from 500 ms, when singing began
     expect(a.took).toBeLessThan(2550);
+    expect(a.lockedAt).toBe(500 + a.took);
+  });
+
+  it('has no lock time until it locks', () => {
+    const a = new Attempt();
+    run(a, 0, 500, 0);
+    expect(a.lockedAt).toBeNull();
+    expect(a.took).toBe(0);
   });
 
   it('drains twice as fast out of tune, so drifting through the note doesn’t count', () => {
