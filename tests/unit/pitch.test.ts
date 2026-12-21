@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { freqToMidi, midiToFreq } from '../../src/music';
-import { LISTEN_MS, PitchSmoother, detectPitch, heardPitch, loudness } from '../../src/pitch';
+import { Windows, detectPitch, loudness } from '../../src/pitch';
 
 const RATE = 48_000;
-const SIZE = 2048; // what the app's analyser hands over each frame
+const SIZE = 2048; // what the app reads the pitch from each time
 
 /** A voice-like tone: a fundamental with weaker overtones, plus a little noise. */
 function tone(hz: number, { rate = RATE, overtones = [1, 0.6, 0.3], noise = 0.02, seed = 1 } = {}): Float32Array {
@@ -64,92 +64,40 @@ describe('loudness', () => {
   });
 });
 
-describe('PitchSmoother', () => {
-  it('takes the median, so a one-off jump never shows', () => {
-    const s = new PitchSmoother();
-    const out = [57, 57.1, 69, 57, 57.2].map((n) => s.push(n));
-    expect(out).toEqual([null, 57.1, 57.1, 57.1, 57.1]);
+describe('detectPitch, continuing a note', () => {
+  // A very strict threshold stands in for a breathy moment: no period is clear enough.
+  const unclear = tone(220, { noise: 0.1 });
+
+  it('takes the best period when it is close to where the voice just was', () => {
+    expect(detectPitch(unclear, RATE, { threshold: 0.01 })).toBeNull();
+    const hz = detectPitch(unclear, RATE, { threshold: 0.01, near: 225 });
+    expect(Math.abs(cents(hz ?? 0, 220))).toBeLessThan(15);
   });
 
-  it('bridges a short gap, then lets go', () => {
-    const s = new PitchSmoother(5, 3);
-    s.push(60);
-    s.push(60);
-    expect([s.push(null), s.push(null), s.push(null)]).toEqual([60, 60, 60]);
-    expect(s.push(null)).toBeNull();
-    // and starts afresh, not mixing in the old note
-    expect(s.push(50)).toBeNull();
-    expect(s.push(50)).toBe(50);
+  it('still says nothing when that is far from where the voice was', () => {
+    expect(detectPitch(unclear, RATE, { threshold: 0.01, near: 330 })).toBeNull();
+  });
+
+  it('never makes a pitch out of noise', () => {
+    let s = 3;
+    const noise = new Float32Array(SIZE).map(() => ((s = (s * 16807) % 2147483647) / 2147483647) * 2 - 1);
+    expect(detectPitch(noise, RATE, { near: 220 })).toBeNull();
   });
 });
 
-describe('heardPitch', () => {
-  /** Readings every 16 ms (a frame) up to `now`, from a function of time. */
-  const readings = (ms: number, note: (t: number) => number | null) =>
-    Array.from({ length: Math.floor(ms / 16) + 1 }, (_, i) => ({ t: i * 16, note: note(i * 16) }));
-
-  it('hears the centre of a vibrato, not its swings', () => {
-    // ±60¢ at 5.5 Hz around A3
-    const r = readings(2000, (t) => 57 + 0.6 * Math.sin((2 * Math.PI * 5.5 * t) / 1000));
-    for (const now of [1200, 1500, 1840, 2000]) {
-      const heard = heardPitch(
-        r.filter((x) => x.t <= now),
-        now,
-      );
-      expect(Math.abs((heard ?? 0) - 57) * 100).toBeLessThan(10);
+describe('Windows', () => {
+  it('hands over the last `size` samples every `hop`, however the chunks arrive', () => {
+    const w = new Windows(4, 3);
+    const seen: [number[], number][] = [];
+    const ramp = Array.from({ length: 12 }, (_, i) => i);
+    for (const chunk of [ramp.slice(0, 1), ramp.slice(1, 6), ramp.slice(6, 7), ramp.slice(7)]) {
+      w.push(new Float32Array(chunk), (window, end) => seen.push([[...window], end]));
     }
-  });
-
-  it('averages only the last stretch', () => {
-    const r = readings(2000, (t) => (t < 1000 ? 50 : 51));
-    expect(heardPitch(r, 2000)).toBeCloseTo(51, 9);
-    expect(LISTEN_MS).toBeLessThan(1000);
-  });
-
-  it('starts again after silence or a jump to another note', () => {
-    expect(
-      heardPitch(
-        readings(1000, (t) => (t < 900 ? 60 : null)),
-        1000,
-      ),
-    ).toBeNull();
-    const afterGap = readings(1000, (t) => (t < 700 ? 40 : t < 760 ? null : 62));
-    expect(heardPitch(afterGap, 1000)).toBeCloseTo(62, 9);
-    const afterJump = readings(1000, (t) => (t < 800 ? 50 : 55));
-    expect(heardPitch(afterJump, 1000)).toBeCloseTo(55, 9);
-  });
-
-  it('moves smoothly under a vibrato, not in steps from frame to frame', () => {
-    const r = readings(3000, (t) => 57 + 0.5 * Math.sin((2 * Math.PI * 5.6 * t) / 1000)); // ±50¢
-    let biggest = 0;
-    let last: number | null = null;
-    for (const x of r.filter((x) => x.t >= 1000)) {
-      const heard =
-        heardPitch(
-          r.filter((y) => y.t <= x.t),
-          x.t,
-        ) ?? 0;
-      if (last !== null) biggest = Math.max(biggest, Math.abs(heard - last) * 100);
-      last = heard;
-    }
-    expect(biggest).toBeLessThan(0.5); // cents; a plain average steps about 2–4¢
-  });
-
-  it('follows a slide, half the window behind it', () => {
-    const r = readings(1000, (t) => 50 + t / 1000); // up a semitone a second
-    expect(heardPitch(r, 1000)).toBeCloseTo(50 + (1000 - LISTEN_MS / 2) / 1000, 2);
-  });
-
-  it('fades a new note in, rather than starting on its first reading', () => {
-    const r = [
-      { t: 0, note: 60 },
-      { t: 16, note: 60.3 },
-    ];
-    expect(heardPitch(r, 16)).toBeCloseTo(60.15, 5);
-    expect(heardPitch([{ t: 0, note: 60 }], 0)).toBe(60);
-  });
-
-  it('is null with nothing heard', () => {
-    expect(heardPitch([], 0)).toBeNull();
+    expect(seen).toEqual([
+      [[0, 1, 2, 3], 4], // as soon as it's full
+      [[3, 4, 5, 6], 7],
+      [[6, 7, 8, 9], 10],
+    ]);
+    expect(w.count).toBe(12);
   });
 });

@@ -1,14 +1,4 @@
-// Finding the pitch of a voice in a short buffer of microphone samples, and the
-// pitch a listener hears from a run of them.
-
-/** A bigger jump between readings than this many semitones is a new note (or an octave error), not a wobble. */
-export const MAX_JUMP = 1.5;
-
-/**
- * How long a stretch of singing the heard pitch is averaged over: more than two
- * cycles of a 5 Hz vibrato, so a wobble evens out.
- */
-export const LISTEN_MS = 500;
+// Finding the pitch of a voice in the microphone's samples.
 
 export interface PitchOptions {
   /** Lowest pitch to look for. 70 Hz is below a bass's low E (82 Hz). */
@@ -17,7 +7,16 @@ export interface PitchOptions {
   maxHz?: number;
   /** How periodic the sound must be: lower is stricter. */
   threshold?: number;
+  /**
+   * Where the voice just was, in Hz. When no period is clear enough, the best one is
+   * still taken if it's fairly periodic and within a semitone of here: a breathy
+   * moment in a held note, rather than noise. Without it, unclear means no pitch.
+   */
+  near?: number | null;
 }
+
+/** How periodic a sound must be to continue a note when it isn't clear enough to start one. */
+const NEAR_THRESHOLD = 0.35;
 
 /**
  * The YIN pitch detector (de Cheveigné and Kawahara, 2002). Compares the buffer with
@@ -27,7 +26,7 @@ export interface PitchOptions {
 export function detectPitch(
   buf: Float32Array,
   sampleRate: number,
-  { minHz = 70, maxHz = 1100, threshold = 0.15 }: PitchOptions = {},
+  { minHz = 70, maxHz = 1100, threshold = 0.15, near = null }: PitchOptions = {},
 ): number | null {
   const minTau = Math.max(2, Math.floor(sampleRate / maxHz));
   const maxTau = Math.min(Math.floor(sampleRate / minHz), Math.floor(buf.length / 2));
@@ -63,6 +62,7 @@ export function detectPitch(
       break;
     }
   }
+  if (tau < 0) tau = nearPeriod(at, minTau, maxTau, sampleRate, near);
   if (tau < 0) return null;
 
   // Fit a parabola through the dip for a period between whole samples
@@ -77,6 +77,27 @@ export function detectPitch(
   return sampleRate / period;
 }
 
+/**
+ * The clearest period within a semitone of `near` (in Hz), if it's a dip and periodic
+ * enough; else -1. Not the clearest overall: that is often twice the period.
+ */
+function nearPeriod(
+  at: (tau: number) => number,
+  minTau: number,
+  maxTau: number,
+  sampleRate: number,
+  near: number | null,
+): number {
+  if (near === null) return -1;
+  const semitone = 2 ** (1 / 12);
+  const from = Math.max(minTau + 1, Math.floor(sampleRate / near / semitone));
+  const to = Math.min(maxTau - 1, Math.ceil((sampleRate / near) * semitone));
+  let best = -1;
+  for (let t = from; t <= to; t++) if (best < 0 || at(t) < at(best)) best = t;
+  const isDip = best > 0 && at(best) <= at(best - 1) && at(best) <= at(best + 1);
+  return isDip && at(best) < NEAR_THRESHOLD ? best : -1;
+}
+
 /** Root mean square loudness of a buffer, 0 for silence. */
 export function loudness(buf: Float32Array): number {
   let sum = 0;
@@ -85,71 +106,39 @@ export function loudness(buf: Float32Array): number {
 }
 
 /**
- * Steadies a stream of pitch readings (in MIDI note numbers, null for none).
- * A median of the last few readings removes one-off jumps, and a gap of up to
- * three missing readings keeps the last value, so a line drawn from it doesn't
- * break at every breath of noise.
+ * Cuts a stream of samples, arriving in chunks of any size, into overlapping windows:
+ * the last `size` samples, every `hop` samples. So the pitch is read at even
+ * intervals of the sound itself, however the chunks arrive.
  */
-export class PitchSmoother {
-  private readonly recent: number[] = [];
-  private misses = 0;
-  private last: number | null = null;
+export class Windows {
+  /** The last `size` samples, as a ring: the oldest is at `pos`. */
+  private readonly ring: Float32Array<ArrayBuffer>;
+  private readonly window: Float32Array<ArrayBuffer>;
+  private pos = 0;
+  private sinceLast = 0;
+  /** Samples taken in so far. */
+  count = 0;
 
   constructor(
-    private readonly size = 5,
-    private readonly maxGap = 3,
-  ) {}
+    readonly size: number,
+    readonly hop: number,
+  ) {
+    this.ring = new Float32Array(size);
+    this.window = new Float32Array(size);
+  }
 
-  push(note: number | null): number | null {
-    if (note === null) {
-      if (++this.misses > this.maxGap) {
-        this.recent.length = 0;
-        this.last = null;
+  /** Takes in a chunk, calling `each` with every window it completes and the sample count at its end. */
+  push(chunk: Float32Array, each: (window: Float32Array, end: number) => void): void {
+    for (const x of chunk) {
+      this.ring[this.pos] = x;
+      this.pos = (this.pos + 1) % this.size;
+      this.count++;
+      if (++this.sinceLast >= this.hop && this.count >= this.size) {
+        this.sinceLast = 0;
+        this.window.set(this.ring.subarray(this.pos));
+        this.window.set(this.ring.subarray(0, this.pos), this.size - this.pos);
+        each(this.window, this.count);
       }
-      return this.last;
     }
-    this.misses = 0;
-    this.recent.push(note);
-    if (this.recent.length > this.size) this.recent.shift();
-    if (this.recent.length < 2) return this.last;
-    const sorted = [...this.recent].sort((a, b) => a - b);
-    this.last = sorted[Math.floor(sorted.length / 2)] ?? null;
-    return this.last;
   }
-}
-
-/**
- * The pitch a listener hears now: an average of the last `windowMs` of readings, as
- * a voice wobbles around a note and its vibrato swings either side of it. Only the
- * current run of singing counts: the average starts again after silence or a jump.
- * Null while silent.
- *
- * The average is weighted by a Hann window, which counts readings less toward
- * either end of the run. So each frame's new reading fades in and the oldest fades
- * out, rather than jumping the average as they come and go: with a plain average, a
- * vibrato made the result step a few cents every frame.
- */
-export function heardPitch(
-  readings: readonly { t: number; note: number | null }[],
-  now: number,
-  windowMs = LISTEN_MS,
-): number | null {
-  let first = readings.length;
-  let next: number | null = null;
-  for (let i = readings.length - 1; i >= 0; i--) {
-    const r = readings[i];
-    if (!r || now - r.t > windowMs || r.note === null) break;
-    if (next !== null && Math.abs(next - r.note) > MAX_JUMP) break;
-    first = i;
-    next = r.note;
-  }
-  const n = readings.length - first;
-  let sum = 0;
-  let total = 0;
-  for (let k = 0; k < n; k++) {
-    const weight = Math.sin((Math.PI * (k + 1)) / (n + 1)) ** 2;
-    sum += weight * (readings[first + k]?.note ?? 0);
-    total += weight;
-  }
-  return n ? sum / total : null;
 }
