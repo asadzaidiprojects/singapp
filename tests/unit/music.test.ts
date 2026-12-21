@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clamp, freqToMidi, midiToFreq, noteName } from '../../src/music';
+import { clamp, freqToMidi, isBlackKey, midiToFreq, noteName } from '../../src/music';
 
 describe('music', () => {
   it('names notes in scientific pitch notation', () => {
@@ -15,6 +15,10 @@ describe('music', () => {
     expect(midiToFreq(57)).toBeCloseTo(220);
     expect(freqToMidi(261.6256)).toBeCloseTo(60, 4);
     expect(freqToMidi(midiToFreq(52.3))).toBeCloseTo(52.3);
+  });
+
+  it('knows the black keys', () => {
+    expect([60, 61, 62, 63, 64, 65, 66].map(isBlackKey)).toEqual([false, true, false, true, false, false, true]);
   });
 
   it('clamps', () => {
