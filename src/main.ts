@@ -160,7 +160,9 @@ async function start(): Promise<void> {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
     const ctx = new AudioContext();
-    if (ctx.state === 'suspended') await ctx.resume();
+    // Not awaited: with no audio output device (Firefox on Linux, say), resume()
+    // may never settle, yet listening to the microphone doesn't need a speaker.
+    ctx.resume().catch(() => undefined);
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
     ctx.createMediaStreamSource(stream).connect(analyser);

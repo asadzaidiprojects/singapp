@@ -36,9 +36,10 @@ function fakeMicrophone(): void {
     apply(hz, seconds);
   };
 
-  navigator.mediaDevices.getUserMedia = async () => {
+  navigator.mediaDevices.getUserMedia = () => {
     ctx = new AudioContext();
-    await ctx.resume();
+    // Not awaited: on CI runners with no sound card, Firefox's resume() never settles.
+    ctx.resume().catch(() => undefined);
     osc = ctx.createOscillator();
     osc.type = 'triangle';
     gain = ctx.createGain();
@@ -47,7 +48,7 @@ function fakeMicrophone(): void {
     osc.connect(gain).connect(out);
     osc.start();
     apply(...pending);
-    return out.stream;
+    return Promise.resolve(out.stream);
   };
 }
 
