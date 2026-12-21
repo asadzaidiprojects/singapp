@@ -34,6 +34,13 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm exec playwright install --with-deps chromium firefox
+      # Firefox only runs Web Audio with an audio output device, and the runner has no
+      # sound card. PulseAudio gives it one: a null sink that plays to nowhere.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl info
       - run: pnpm test:e2e
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -82,6 +82,8 @@ The end-to-end tests replace the microphone with an oscillator the test tunes, s
 sing a wrong note, slide to the target and hold it. They run in desktop Chromium, an emulated
 Pixel 7 and Firefox. Each test fails on any console error, including a Content Security Policy
 violation, and one runs axe for WCAG 2.1 AA.
+Firefox only runs Web Audio with an audio output device, so CI starts PulseAudio to give the
+runner one.
 
 ## Deployment and security
 
