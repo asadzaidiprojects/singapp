@@ -103,6 +103,7 @@ export class AppPage {
   readonly advice;
   readonly trend;
   readonly hold;
+  readonly auto;
   readonly score;
   readonly scoreLabel;
   readonly announce;
@@ -125,6 +126,7 @@ export class AppPage {
     this.advice = page.locator('#advice');
     this.trend = page.locator('#trend');
     this.hold = page.getByRole('progressbar', { name: 'Held in tune' });
+    this.auto = page.getByRole('checkbox', { name: 'Auto next' });
     this.score = page.locator('#score');
     this.scoreLabel = page.locator('#score-label');
     this.announce = page.locator('#announce');

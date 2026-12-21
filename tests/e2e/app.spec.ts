@@ -6,6 +6,7 @@ test.describe('finding the target', () => {
     await expect(app.noteLabel).toHaveText('Target');
     await expect(app.note).toHaveText('A3');
     await app.begin();
+    await app.auto.uncheck(); // stay on the found note, to look at it
     await expect(app.advice).toHaveText('Sing toward A3');
 
     await app.sing(54); // F♯3, three semitones low
@@ -50,6 +51,39 @@ test.describe('finding the target', () => {
   });
 });
 
+test.describe('after finding the note', () => {
+  test('moves on to a new note by itself, counting down on the Next button', async ({ app }) => {
+    await expect(app.auto).toBeChecked();
+    await app.begin();
+    await app.sing(57);
+    await expect(app.advice).toHaveText(/^Nailed it!/);
+    await expect(app.trend).toHaveText('Next note coming up…');
+    await expect(app.next).toHaveClass(/\bcounting\b/);
+    await expect(app.target).not.toHaveValue('57');
+    await expect(app.next).not.toHaveClass(/\bcounting\b/);
+    await expect(app.rollPanel).not.toHaveClass(/\bwin\b/);
+    await expect(app.score).toHaveText('1');
+  });
+
+  test('stays on the note with Auto next off', async ({ app }) => {
+    await app.begin();
+    await app.auto.uncheck();
+    await app.sing(57);
+    await expect(app.advice).toHaveText(/^Nailed it!/);
+    await app.page.waitForTimeout(2500); // longer than the countdown would take
+    await expect(app.target).toHaveValue('57');
+    await expect(app.next).not.toHaveClass(/\bcounting\b/);
+  });
+
+  test('celebrates without movement for people who ask for less', async ({ app }) => {
+    await app.page.emulateMedia({ reducedMotion: 'reduce' });
+    await app.begin();
+    await app.sing(57);
+    await expect(app.advice).toHaveText(/^Nailed it!/);
+    await expect(app.target).not.toHaveValue('57');
+  });
+});
+
 test.describe('choosing the target', () => {
   test('New note picks a different note in the voice’s range', async ({ app }) => {
     await app.begin();
@@ -69,6 +103,7 @@ test.describe('choosing the target', () => {
 
   test('a new note starts a new try', async ({ app }) => {
     await app.begin();
+    await app.auto.uncheck();
     await app.sing(57);
     await expect(app.advice).toHaveText(/^Nailed it!/);
     await app.next.click();
