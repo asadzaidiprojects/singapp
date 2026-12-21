@@ -1,16 +1,16 @@
 // The two pictures: the piano roll with your pitch over time, and the distance gauge.
 
 import { clamp, isBlackKey, noteName, pitchClass } from './music';
-import { MAX_JUMP } from './pitch';
+import { MAX_JUMP, type Heard } from './track';
 import { centsOff, colorFor, describeDistance, gaugeOffset, isInTune } from './tuning';
 
-export interface Sample {
+/** One reading of your voice (see PitchTrack), and when it was sung. */
+export interface Sample extends Heard {
   t: number;
-  /** The sung pitch at this instant, as a MIDI note number; null for silence. */
-  note: number | null;
-  /** The pitch a listener hears: the wobble averaged out (see heardPitch). What's judged. */
-  heard: number | null;
 }
+
+/** Whether the voice went unheard for a moment at this sample, and what's heard is being held. */
+const inGap = (s: Sample | undefined): boolean => s?.note === null && s.heard !== null;
 
 export interface Scene {
   now: number;
@@ -38,7 +38,7 @@ const COLORS = {
   octave: 'rgba(125,138,165,.35)',
   tick: 'rgba(125,138,165,.5)',
   now: 'rgba(110,168,255,.25)',
-  raw: 'rgba(230,235,245,.22)',
+  wobble: 'rgba(230,235,245,.1)',
   targetRow: 'rgba(61,220,132,.12)',
   targetBand: 'rgba(61,220,132,.3)',
   held: 'rgba(61,220,132,.35)',
@@ -141,28 +141,47 @@ function drawTargetRow({ ctx, w, rowH, yOf }: Roll, target: number, s: Scene): v
 }
 
 /**
- * Your pitch over the last few seconds: what you sang instant by instant as a faint
- * line, wobbles and all, and what's heard (and judged) as a bold one, coloured by its
- * distance and fading with age.
+ * Your voice over the last few seconds: what's heard (and judged) as a bold line,
+ * coloured by its distance and fading with age, in a soft band as wide as your voice
+ * swings either side of it. Across a moment's gap in the sound, the line carries on
+ * faintly.
  */
 function drawTrail({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
   const xOf = (t: number): number => nowX - ((s.now - t) / s.windowMs) * (nowX - LABEL_WIDTH);
+
+  // Stretches of unbroken singing: a silence or a jump to another note ends one.
+  const runs: Sample[][] = [];
+  let run: Sample[] = [];
+  for (const p of s.history) {
+    const before = run.at(-1)?.heard;
+    if (p.heard === null || (before != null && Math.abs(p.heard - before) > MAX_JUMP)) {
+      if (run.length > 1) runs.push(run);
+      run = [];
+    }
+    if (p.heard !== null) run.push(p);
+  }
+  if (run.length > 1) runs.push(run);
+
+  ctx.fillStyle = COLORS.wobble;
+  for (const r of runs) {
+    ctx.beginPath();
+    for (const p of r) ctx.lineTo(xOf(p.t), yOf((p.heard ?? 0) + p.spread));
+    for (const p of [...r].reverse()) ctx.lineTo(xOf(p.t), yOf((p.heard ?? 0) - p.spread));
+    ctx.fill();
+  }
+
   ctx.lineCap = 'round';
-  for (const line of ['note', 'heard'] as const) {
-    ctx.lineWidth = line === 'note' ? 2 : 4;
-    for (let i = 1; i < s.history.length; i++) {
-      const p = s.history[i - 1];
-      const q = s.history[i];
-      if (!p || !q) continue;
-      const from = p[line];
-      const to = q[line];
-      if (from === null || to === null || Math.abs(to - from) > MAX_JUMP) continue;
-      const age = (s.now - q.t) / s.windowMs;
-      ctx.strokeStyle =
-        line === 'note' ? COLORS.raw : colorFor(centsOff(to, s.target), s.tolerance, 0.3 + 0.7 * (1 - age));
+  ctx.lineWidth = 4;
+  for (const r of runs) {
+    for (let i = 1; i < r.length; i++) {
+      const p = r[i - 1];
+      const q = r[i];
+      if (p?.heard == null || q?.heard == null) continue;
+      const fade = (inGap(q) ? 0.3 : 1) * (0.3 + 0.7 * (1 - (s.now - q.t) / s.windowMs));
+      ctx.strokeStyle = colorFor(centsOff(q.heard, s.target), s.tolerance, fade);
       ctx.beginPath();
-      ctx.moveTo(xOf(p.t), yOf(from));
-      ctx.lineTo(xOf(q.t), yOf(to));
+      ctx.moveTo(xOf(p.t), yOf(p.heard));
+      ctx.lineTo(xOf(q.t), yOf(q.heard));
       ctx.stroke();
     }
   }
@@ -175,12 +194,12 @@ function drawTrail({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
   ctx.stroke();
 }
 
-/** Your voice now: a dot, with an arrow to the target labelled with the distance while you're off it. */
 function drawVoiceOnRoll({ ctx, h, yOf, nowX }: Roll, s: Scene): void {
-  const note = s.history.at(-1)?.heard;
+  const last = s.history.at(-1);
+  const note = last?.heard;
   if (note == null) return;
   const cents = centsOff(note, s.target);
-  const color = colorFor(cents, s.tolerance);
+  const color = colorFor(cents, s.tolerance, inGap(last) ? 0.45 : 1);
   const y = yOf(note);
   if (s.target !== null && !isInTune(cents, s.tolerance)) {
     const ty = clamp(yOf(s.target), 10, h - 10);
@@ -272,7 +291,7 @@ export function drawGauge(canvas: HTMLCanvasElement, s: Scene): void {
   drawZone(gauge, s, s.lockedFor !== null || (cents !== null && isInTune(cents, s.tolerance)));
   drawTicks(gauge, s.target);
   if (hasTarget && s.progress > 0) drawHoldRing(gauge, s.progress);
-  if (cents !== null) drawVoiceOnGauge(gauge, cents, s.tolerance);
+  if (cents !== null) drawVoiceOnGauge(gauge, cents, s.tolerance, inGap(s.history.at(-1)));
   if (s.lockedFor !== null) drawCheck(ctx, gauge.cx, mid);
 }
 
@@ -358,9 +377,10 @@ function drawHoldRing({ ctx, cx, mid }: Gauge, progress: number): void {
 }
 
 /** Your voice, with an arrow pointing the way to go. */
-function drawVoiceOnGauge({ ctx, cx, mid, yOf }: Gauge, cents: number, tolerance: number): void {
+/** Your voice as a ball, with an arrow toward the target; dimmed while it's briefly unheard. */
+function drawVoiceOnGauge({ ctx, cx, mid, yOf }: Gauge, cents: number, tolerance: number, faint: boolean): void {
   const y = yOf(cents);
-  const color = colorFor(cents, tolerance);
+  const color = colorFor(cents, tolerance, faint ? 0.45 : 1);
   if (!isInTune(cents, tolerance)) drawArrow(ctx, cx - 30, y, mid + Math.sign(cents) * 10, color, false);
   drawDot(ctx, cx, y, 11, color);
 }

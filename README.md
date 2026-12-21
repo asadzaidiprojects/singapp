@@ -28,9 +28,10 @@ On a computer: **N** picks a new note and **space** plays the target.
   arrow pointing the way to go. Its scale is compressed, so it reads both 7 semitones off and
   10¢ off.
 - **The piano roll:** your pitch over the last 8 seconds across the notes, with a dashed arrow
-  from your voice to the target, labelled with the distance. A faint line is what you sang
-  instant by instant, wobbles and vibrato included. The bold line is what a listener hears, and
-  what's judged: see below.
+  from your voice to the target, labelled with the distance. The bold line is what a listener
+  hears, and what's judged (see below). The soft band around it is as wide as your voice swings
+  either side: vibrato and wobble. If the app loses you for a moment, the line carries on
+  faintly and the ball dims, rather than vanishing.
 - **Colour:** green within the accuracy level, then yellow, amber and red by three semitones off.
 - **Advice:** "3.0 semitones low — go up ↑", and whether your last third of a second was
   "Getting closer" or "Moving away".
@@ -46,21 +47,35 @@ no target, you're measured against the nearest note, which is never more than 50
 
 ## How it works
 
-- **Pitch detection:** the YIN algorithm (de Cheveigné and Kawahara, 2002) on each 2048-sample
-  frame. It compares the sound with itself shifted by each possible period, takes the first
-  shift where it nearly repeats, and fits a parabola for a period between samples. It finds
-  70–1100 Hz (a bass's low E to above a soprano's high C) to within a cent, and doesn't jump
-  an octave when an overtone is louder than the note.
-- **Steadying the line:** a median of the last five readings removes one-off jumps, and a gap of
-  up to three silent frames keeps the last pitch, so the line doesn't break at every breath.
-  A sound starts counting above an RMS of 0.01 and stops below 0.006, so a note's fading end
-  doesn't flicker on and off.
+- **Listening:** an `AudioWorklet` passes every microphone sample to the page, and the pitch is
+  read every 16 ms of sound, from the last 2048 samples. Readings are evenly spaced and stamped
+  with when they were sung, however busy the page is. (Reading an `AnalyserNode` once a screen
+  frame, as before, skipped sound and spaced readings unevenly.)
+- **Pitch detection:** the YIN algorithm (de Cheveigné and Kawahara, 2002). It compares the
+  sound with itself shifted by each possible period, takes the first shift where it nearly
+  repeats, and fits a parabola for a period between samples. It finds 70–1100 Hz (a bass's low
+  E to above a soprano's high C) to within a cent, and doesn't jump an octave when an overtone
+  is louder than the note. When no period is clear enough (a breathy moment), it still takes
+  the clearest one within a semitone of where your voice just was, if that's fairly periodic:
+  the idea behind pYIN (Mauch and Dixon, 2014), which weighs several candidates rather than
+  trusting one threshold.
 - **What's heard, not each instant:** a held note wobbles, and vibrato swings it as much as a
-  semitone either way, 4–7 times a second. Listeners hear the centre of that. So everything
-  that judges you (colour, advice, the gauge, holding, the score) uses the average of the last
-  500 ms of unbroken singing, more than two cycles of a 5 Hz vibrato. The average is weighted
-  by a Hann window, so readings fade in and out of it rather than stepping it every frame. It
-  starts again after a silence or a jump to another note, and follows a slide 250 ms behind.
+  semitone either way, 4–7 times a second. Listeners hear the centre of that, so everything
+  that judges you (colour, advice, the gauge, holding, the score) uses it, found in three steps
+  (`src/track.ts`):
+  1. A median of the last five readings removes one-off misreadings, such as an octave.
+  2. A Hann-weighted average of the last 500 ms of readings evens out the vibrato. Readings
+     fade in and out of it rather than stepping it every reading.
+  3. A [1€ filter](https://cristal.univ-lille.fr/~casiez/1euro) (Casiez, Roussel and Vogel, 2012) steadies what's left of a held note, while letting a deliberate move through.
+
+  It follows a slide about 250 ms behind, and a jump of more than 1.5 semitones at once.
+
+- **Moments without a note:** up to 250 ms unheard counts as the same note. What's heard is
+  held, the average pauses and carries on where it was, and holding the note pauses rather than
+  draining. Longer is silence. A sound starts counting above an RMS of 0.01 and stops below
+  0.006, so a note's fading end doesn't flicker on and off.
+- **Hear it** stops the app listening while the target plays and for 300 ms after, as its
+  echo dies away: with echo cancellation off, the microphone hears the speaker.
 - **Readable numbers:** colours, the gauge and the roll move every frame, but words and numbers
   change at most five times a second, straight away when the state changes (say, into tune).
 - **The microphone** is opened without echo cancellation, noise suppression or automatic gain:
@@ -68,14 +83,17 @@ no target, you're measured against the nearest note, which is never more than 50
 
 ```
 src/
-  main.ts      UI: microphone, controls, keyboard, the readout, each frame
-  draw.ts      The piano roll and the gauge, on canvas
-  pitch.ts     YIN pitch detection, loudness, smoothing
-  tuning.ts    Pure rules: distance, colour, advice, the gauge's scale, locking in
-  music.ts     Notes, names and frequencies
+  main.ts         UI: microphone, controls, keyboard, each reading, each frame
+  mic-worklet.ts  Runs on the audio thread; passes every microphone sample to the page
+  mic-protocol.ts What passes between the two
+  draw.ts         The piano roll and the gauge, on canvas
+  pitch.ts        YIN pitch detection, loudness, cutting sound into even windows
+  track.ts        Following a voice: misreadings removed, wobble evened out, gaps bridged
+  tuning.ts       Pure rules: distance, colour, advice, the gauge's scale, locking in
+  music.ts        Notes, names and frequencies
 tests/
-  unit/        Vitest: pitch detection on synthetic voices, tuning rules
-  e2e/         Playwright: the built app, singing into a fake microphone
+  unit/           Vitest: pitch detection on synthetic voices, the tracker, tuning rules
+  e2e/            Playwright: the built app, singing into a fake microphone
 ```
 
 ## Development

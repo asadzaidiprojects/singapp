@@ -12,13 +12,14 @@ export default defineConfig(
   {
     languageOptions: {
       parserOptions: {
-        project: ['./tsconfig.json', './tsconfig.node.json'],
+        project: ['./tsconfig.json', './tsconfig.worklet.json', './tsconfig.node.json'],
         tsconfigRootDir: import.meta.dirname,
       },
     },
   },
   {
     files: ['src/**/*.ts'],
+    ignores: ['src/mic-worklet.ts'], // runs on the audio thread, with its own globals
     languageOptions: { globals: globals.browser },
   },
   {

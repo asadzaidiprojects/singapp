@@ -3,7 +3,10 @@
 import './style.css';
 import { drawGauge, drawRoll, noteAtY, type Sample, type Scene } from './draw';
 import { HIGHEST_NOTE, LOWEST_NOTE, clamp, freqToMidi, midiToFreq, noteName } from './music';
-import { PitchSmoother, detectPitch, heardPitch, loudness } from './pitch';
+import { MIC_PROCESSOR, type MicSamples } from './mic-protocol';
+import workletUrl from './mic-worklet.ts?worker&url';
+import { Windows, detectPitch, loudness } from './pitch';
+import { PitchTrack } from './track';
 import {
   ADVANCE_MS,
   Attempt,
@@ -75,6 +78,10 @@ const ECHO_MS = 300;
 const TEXT_MS = 200;
 /** The longest a frame can count for, so a tab that stalled in the background doesn't count as a long hold. */
 const MAX_FRAME_MS = 100;
+/** How often the pitch is read, in ms of sound: about once a screen frame, but evenly spaced. */
+const READ_MS = 16;
+/** How many samples each reading looks at: 43 ms at 48 kHz, three periods of the lowest note. */
+const READ_SIZE = 2048;
 
 let target: number | null = 57; // A3: in reach of most voices
 let voice: Voice = 'mid';
@@ -89,13 +96,18 @@ let listenFrom = 0;
 let textAt = -Infinity;
 let textState = '';
 const history: Sample[] = [];
-const smoother = new PitchSmoother();
+const track = new PitchTrack(READ_MS);
 
 /** Animations are skipped for people who've asked for less motion. */
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-let audio: { ctx: AudioContext; analyser: AnalyserNode; buf: Float32Array<ArrayBuffer> } | null = null;
+let audio: AudioContext | null = null;
 let lastFrame = 0;
+/**
+ * The page's clock less the sound's, in ms: a reading is stamped with when it was
+ * sung. The smallest gap seen is the truest (messages can only arrive late).
+ */
+let clockOffset: number | null = null;
 
 /** Sets text only when it changes, so the page isn't rewritten every frame. */
 function setText(el: HTMLElement, text: string): void {
@@ -154,7 +166,7 @@ ui.roll.addEventListener('click', (e) => {
 function playTarget(): void {
   if (target === null || !audio) return;
   listenFrom = performance.now() + PLAY_MS + ECHO_MS;
-  const { ctx } = audio;
+  const ctx = audio;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = 'triangle';
@@ -193,14 +205,27 @@ async function start(): Promise<void> {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
-    const ctx = new AudioContext();
+    const ctx = new AudioContext({ latencyHint: 'interactive' });
     // Not awaited: with no audio output device (Firefox on Linux, say), resume()
     // may never settle, yet listening to the microphone doesn't need a speaker.
     ctx.resume().catch(() => undefined);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    audio = { ctx, analyser, buf: new Float32Array(analyser.fftSize) };
+    await ctx.audioWorklet.addModule(workletUrl);
+    const mic = new AudioWorkletNode(ctx, MIC_PROCESSOR, { numberOfOutputs: 1, outputChannelCount: [1] });
+    const windows = new Windows(READ_SIZE, Math.round((ctx.sampleRate * READ_MS) / 1000));
+    mic.port.onmessage = (e: MessageEvent<MicSamples>) => {
+      const soundMs = (samples: number): number => (samples / ctx.sampleRate) * 1000;
+      const lag = performance.now() - soundMs(windows.count + e.data.length);
+      // Re-set after a long stall too (the sound's clock stops while a phone sleeps).
+      clockOffset = clockOffset === null || lag - clockOffset > 1000 ? lag : Math.min(clockOffset, lag);
+      const offset = clockOffset;
+      windows.push(e.data, (window, end) => {
+        hear(window, offset + soundMs(end), ctx.sampleRate);
+      });
+    };
+    ctx.createMediaStreamSource(stream).connect(mic);
+    // Some browsers only run nodes that lead to the speakers. It outputs silence.
+    mic.connect(ctx.destination);
+    audio = ctx;
     ui.intro.hidden = true;
     ui.play.disabled = target === null;
     requestAnimationFrame(frame);
@@ -211,29 +236,38 @@ async function start(): Promise<void> {
   }
 }
 
-// ---------- Each frame ----------
+// ---------- Each reading: hearing you ----------
+
+/** Reads one window of sound, sung at time `t`: follows your voice and judges it. */
+function hear(window: Float32Array, t: number, sampleRate: number): void {
+  const last = history.at(-1);
+  const dt = last ? Math.min(t - last.t, MAX_FRAME_MS) : READ_MS;
+  // While the target plays, what the microphone hears is the speaker, not you.
+  const playing = t < listenFrom;
+  if (playing) track.reset();
+  sounding = !playing && loudness(window) > (sounding ? SOUND_OFF : SOUND_ON);
+  const near = last?.heard == null ? null : midiToFreq(last.heard);
+  const hz = sounding ? detectPitch(window, sampleRate, { near }) : null;
+  const sample: Sample = { t, ...track.push(t, hz === null ? null : freqToMidi(hz)) };
+  history.push(sample);
+  while (history.length && t - (history[0]?.t ?? t) > WINDOW_MS) history.shift();
+
+  // Listening doesn't count for or against holding the note, and nor does a
+  // moment's gap in the sound: only silence lets it go.
+  const gap = sample.note === null && sample.heard !== null;
+  const cents = sample.heard === null ? null : centsOff(sample.heard, target);
+  if (target !== null && !playing && !gap && attempt.update(t, dt, cents, tolerance)) celebrate(target);
+}
+
+// ---------- Each frame: showing it ----------
 
 function frame(now: number): void {
   if (!audio) return;
   const dt = lastFrame ? Math.min(now - lastFrame, MAX_FRAME_MS) : 16;
   lastFrame = now;
 
-  // While the target plays, what the microphone hears is the speaker, not you.
-  const playing = now < listenFrom;
-  audio.analyser.getFloatTimeDomainData(audio.buf);
-  sounding = !playing && loudness(audio.buf) > (sounding ? SOUND_OFF : SOUND_ON);
-  const hz = sounding ? detectPitch(audio.buf, audio.ctx.sampleRate) : null;
-  const sample: Sample = { t: now, note: smoother.push(hz === null ? null : freqToMidi(hz)), heard: null };
-
-  history.push(sample);
-  while (history.length && now - (history[0]?.t ?? now) > WINDOW_MS) history.shift();
-  // Judge what a listener hears, with the wobble averaged out, not each instant.
-  sample.heard = heardPitch(history, now);
-  const note = sample.heard;
-
+  const note = history.at(-1)?.heard ?? null;
   const cents = note === null ? null : centsOff(note, target);
-  // Listening doesn't count for or against holding the note.
-  if (target !== null && !playing && attempt.update(now, dt, cents, tolerance)) celebrate(target);
   const lockedFor = attempt.lockedAt === null ? null : now - attempt.lockedAt;
   if (lockedFor !== null && ui.auto.checked && lockedFor >= ADVANCE_MS) newNote();
   else showCountdown(lockedFor !== null && ui.auto.checked ? lockedFor / ADVANCE_MS : 0);
@@ -250,12 +284,12 @@ function frame(now: number): void {
     target,
     tolerance,
     progress: attempt.progress,
-    lockedFor: attempt.lockedAt === null ? null : now - attempt.lockedAt,
+    lockedFor: attempt.lockedAt === null ? null : Math.max(0, now - attempt.lockedAt),
     reducedMotion: reducedMotion.matches,
   };
   drawRoll(ui.roll, scene);
   drawGauge(ui.gauge, scene);
-  showReadout(now, note, cents, playing);
+  showReadout(now, note, cents, now < listenFrom);
   requestAnimationFrame(frame);
 }
 

@@ -79,6 +79,30 @@ test.describe('finding the target', () => {
     await expect(app.advice).toHaveText(/^Nailed it!/);
   });
 
+  test('a moment unheard keeps the note; a silence lets it go', async ({ app }) => {
+    await app.begin();
+    await app.auto.uncheck();
+    await app.sing(55); // G3: not the target, so nothing locks
+    await expect(app.youNote).toHaveText('G3');
+    const shown = await app.page.evaluate(async () => {
+      const el = document.getElementById('you-note');
+      if (!el) throw new Error('No #you-note');
+      const seen = new Set<string>();
+      const watch = new MutationObserver(() => seen.add(el.textContent));
+      watch.observe(el, { childList: true, characterData: true, subtree: true });
+      const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+      window.sing(null); // a breathy moment: 120 ms without a note
+      await wait(120);
+      window.sing(440 * 2 ** ((55 - 69) / 12));
+      await wait(400);
+      watch.disconnect();
+      return [...seen];
+    });
+    expect(shown).not.toContain('—');
+    await app.sing(null);
+    await expect(app.youNote).toHaveText('—');
+  });
+
   test('a wobble around the wrong note is still the wrong note', async ({ app }) => {
     await app.begin();
     await app.sing(55, 0, 60); // around G3, a tone low
